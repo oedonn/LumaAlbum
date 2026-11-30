@@ -1,10 +1,27 @@
+# 依赖与构建产物（体积大，不进仓库）
 node_modules/
 release/
+release_build/
+
+# 运行时缓存 / 索引 / 回收站 / 识别结果（用户本地数据）
 data/
 $tmp/
+
+# 备份与一次性开发脚本
 _backup_*/
 _开发脚本/
+预览/
+
+# 杂项
+__pycache__/
 *.exe
 *.log
+*.tmp
+*.bak
 489
 c
+_d.log
+_d.out
+_t20.js
+.DS_Store
+Thumbs.db

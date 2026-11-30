@@ -60,7 +60,13 @@ const MEDIA_MIME = {
   mkv: 'video/x-matroska', avi: 'video/x-msvideo', '3gp': 'video/3gpp',
   mpg: 'video/mpeg', mpeg: 'video/mpeg', ts: 'video/mp2t', m2ts: 'video/mp2t',
   mts: 'video/mp2t', wmv: 'video/x-ms-wmv', flv: 'video/x-flv', f4v: 'video/x-f4v',
-  rmvb: 'application/vnd.rn-realmedia-vbr', rm: 'application/vnd.rn-realmedia'
+  rmvb: 'application/vnd.rn-realmedia-vbr', rm: 'application/vnd.rn-realmedia',
+  /* 音频：音乐播放器走同一协议，Range 拖动进度才有意义 */
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac',
+  wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg',
+  /* 图片：音乐封面（含缓存下来的在线封面）也走这个协议 */
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
+  gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif'
 };
 
 function mediaPathFromUrl(u) {
@@ -144,6 +150,15 @@ function registerMediaProtocol() {
  * 转成 JPEG 落盘缓存，主进程与界面只读 JPEG。
  */
 const HEIF_EXT = new Set(['heic', 'heif']);
+
+/* 音频没有「系统缩略图」可拿：对 mp3/flac 调 createThumbnailFromPath 会走 Windows Shell，
+   单个文件 200~400ms 且是串行的 —— 音乐文件夹一开，主进程就被拖住，界面看起来像卡死。
+   音频封面统一由音乐模块（electron/music.js）提供，这里直接返回空。 */
+const AUDIO_EXT = new Set((() => { try { return Array.from(require('./music').AUDIO_EXT); } catch { return []; } })());
+function isAudioFile(item) {
+  const ext = String((item && item.ext) || '').toLowerCase().replace(/^\./, '');
+  return ext ? AUDIO_EXT.has(ext) : false;
+}
 const HEIC_CACHE = path.join(DATA_DIR, 'cache', 'heic');
 const heicDims = new Map();      // 缓存文件 -> { w, h }
 const heicInflight = new Map();  // 缓存文件 -> Promise
@@ -344,11 +359,25 @@ function createWindow() {
   });
 
   win.loadFile(path.join(APP_DIR, 'renderer', 'index.html'));
-  win.once('ready-to-show', () => win.show());
+  const HIDDEN_TEST = process.env.LUMA_HIDDEN_TEST === '1';
+  win.once('ready-to-show', () => { if (!HIDDEN_TEST) win.show(); });
   /* Windows 实时缩放时强制窗口底色为白，减少拖边框时出现的黑色残影 */
   const paintWhite = () => { try { if (win && !win.isDestroyed()) win.setBackgroundColor('#FFFFFF'); } catch { /* ignore */ } };
   try { if (win.setBackgroundMaterial) win.setBackgroundMaterial('none'); } catch { /* ignore */ }
   win.on('will-resize', paintWhite);
+  /* 卡死取证：窗口无响应时落一条日志，便于回溯是哪一步把渲染进程拖死的 */
+  win.on('unresponsive', () => {
+    try {
+      fs.appendFileSync(path.join(DATA_DIR, 'freeze.log'),
+        new Date().toISOString() + ' unresponsive\n');
+    } catch { /* 忽略 */ }
+  });
+  win.on('responsive', () => {
+    try {
+      fs.appendFileSync(path.join(DATA_DIR, 'freeze.log'),
+        new Date().toISOString() + ' responsive\n');
+    } catch { /* 忽略 */ }
+  });
   win.on('resize', paintWhite);
   win.on('resized', paintWhite);
   win.on('maximize', paintWhite);
@@ -367,7 +396,7 @@ function createWindow() {
   win.on('leave-full-screen', sendWinState);
   setTimeout(paintWhite, 0);
   win.webContents.once('did-finish-load', () => {
-    setTimeout(() => { if (win && !win.isVisible()) win.show(); }, 200);
+    setTimeout(() => { if (win && !win.isVisible() && !HIDDEN_TEST) win.show(); }, 200);
   });
 
 
@@ -717,6 +746,7 @@ async function videoFrame(src, key) {
 async function thumbFor(item) {
   const src = item.path;
   const ext = (item.ext || '').toLowerCase();
+  if (isAudioFile(item)) return null;
   const memoKey = `${src}|${item.mtime || 0}`;
   if (thumbMemo.has(memoKey)) return thumbMemo.get(memoKey);
 
@@ -1037,16 +1067,27 @@ async function moveFiles(paths, dest) {
   for (const src of paths) {
     try {
       const st = await fs.promises.stat(src);
-      if (!st.isFile()) continue;
-      const target = uniqueTarget(dest, path.basename(src));
+      const isDir = st.isDirectory();
+      if (!isDir && !st.isFile()) continue;
+      /* 目录也支持整体搬动 */
+      const target = isDir ? uniqueDirTarget(dest, path.basename(src)) : uniqueTarget(dest, path.basename(src));
       if (target.toLowerCase() === src.toLowerCase()) continue;
+      /* 不能把文件夹搬进它自己或它的子目录 */
+      const from = path.resolve(src).toLowerCase() + path.sep;
+      const to = path.resolve(target).toLowerCase() + path.sep;
+      if (isDir && to.startsWith(from)) continue;
       try {
         await fs.promises.rename(src, target);
       } catch {
-        await fs.promises.copyFile(src, target);
-        await fs.promises.unlink(src);
+        if (isDir) {
+          await copyDir(src, target);
+          await fs.promises.rm(src, { recursive: true, force: true });
+        } else {
+          await fs.promises.copyFile(src, target);
+          await fs.promises.unlink(src);
+        }
       }
-      moved.push({ from: src, to: target });
+      moved.push({ from: src, to: target, dir: isDir });
     } catch { /* 单个失败不影响其他 */ }
   }
   return moved;
@@ -1093,6 +1134,25 @@ async function movePackDirs(packs, dest) {
     } catch { /* 单个包失败不影响其它 */ }
   }
   return moved;
+}
+
+/* 临时诊断：MUSIC_TRACE=1 时打印主进程阻塞与慢 IPC（定位卡死用） */
+if (process.env.MUSIC_TRACE) {
+  let lastTick = Date.now();
+  setInterval(() => {
+    const n = Date.now();
+    const lag = n - lastTick - 200;
+    lastTick = n;
+    if (lag > 150) console.log('[mainblock] ' + lag + 'ms');
+  }, 200);
+  const origHandle = ipcMain.handle.bind(ipcMain);
+  ipcMain.handle = (ch, fn) => origHandle(ch, async (...a) => {
+    const s = Date.now();
+    try { return await fn(...a); } finally {
+      const d = Date.now() - s;
+      if (d > 80) console.log('[slowipc] ' + ch + ' ' + d + 'ms');
+    }
+  });
 }
 
 function registerIpc() {
@@ -1367,6 +1427,8 @@ ipcMain.handle('album:listDir', async (e, dir, opts) => {
   /* AI 识别用的取样图：统一缩到 320px 的 JPEG dataURL */
   ipcMain.handle('album:sample', async (e, item) => {
     if (!item || !item.path) return { error: 'no-item' };
+    /* 音频别去问 Windows 要缩略图：一个文件两三百毫秒，串行下来就是假死 */
+    if (isAudioFile(item)) return { error: 'no-preview' };
     const p = item.path;
     const ext = (item.ext || '').toLowerCase();
     try {
@@ -1624,6 +1686,7 @@ ipcMain.handle('album:listDir', async (e, dir, opts) => {
     try { fs.mkdirSync(BIN_DIR, { recursive: true }); } catch { /* ignore */ }
     const bin = readBin();
     const done = [];
+    const ids = [];
     const groups = [];
     if (groupsIn.length) {
       for (const g of groupsIn) { if (g && Array.isArray(g.files) && g.files.length) groups.push(g); }
@@ -1650,6 +1713,22 @@ ipcMain.handle('album:listDir', async (e, dir, opts) => {
       for (const src of files) {
         try {
           const st = await fs.promises.stat(src);
+          if (st.isDirectory()) {
+            /* 整个文件夹进回收站：先整份复制进回收站，确认成功再删原目录 */
+            const abs = path.resolve(src);
+            if (abs === path.dirname(abs)) continue; /* 盘符根不删 */
+            const dataRoot = path.resolve(DATA_DIR).toLowerCase();
+            if (dataRoot === abs.toLowerCase() || dataRoot.startsWith(abs.toLowerCase() + path.sep)) continue;
+            const dirId = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+            const dirDest = path.join(BIN_DIR, dirId + '__' + path.basename(abs));
+            await copyDir(abs, dirDest);
+            await fs.promises.rm(abs, { recursive: true, force: true });
+            bin.push({ id: dirId, gid, gname, kind: 'folder', name: path.basename(abs), orig: abs, bin: dirDest, size: 0, dir: true, time: Date.now() });
+            done.push(abs);
+            ids.push(dirId);
+            movedAny = true;
+            continue;
+          }
           if (!st.isFile()) continue;
           const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
           const dest = path.join(BIN_DIR, id + '__' + path.basename(src));
@@ -1658,6 +1737,7 @@ ipcMain.handle('album:listDir', async (e, dir, opts) => {
           await fs.promises.unlink(src);
           bin.push({ id, gid, gname, kind: g.kind || '', name: path.basename(src), orig: src, bin: dest, size: sz, time: Date.now() });
           done.push(src);
+          ids.push(id);
           movedAny = true;
         } catch { /* 单个失败不影响其它 */ }
       }
@@ -1666,7 +1746,7 @@ ipcMain.handle('album:listDir', async (e, dir, opts) => {
       }
     }
     writeBin(bin);
-    return { ok: done.length > 0, count: done.length, items: done };
+    return { ok: done.length > 0, count: done.length, items: done, ids };
   });
   ipcMain.handle('album:recycleList', () => {
     const bin = readBin().filter((b) => fs.existsSync(b.bin));
@@ -1686,8 +1766,14 @@ ipcMain.handle('album:listDir', async (e, dir, opts) => {
         n += 1;
       } catch {
         try {
-          await fs.promises.copyFile(b.bin, uniqName(path.dirname(b.orig), path.basename(b.orig)));
-          await fs.promises.unlink(b.bin);
+          const target = uniqName(path.dirname(b.orig), path.basename(b.orig));
+          if (b.dir) {
+            await copyDir(b.bin, target);
+            await fs.promises.rm(b.bin, { recursive: true, force: true });
+          } else {
+            await fs.promises.copyFile(b.bin, target);
+            await fs.promises.unlink(b.bin);
+          }
           n += 1;
         } catch { left.push(b); }
       }
@@ -1697,7 +1783,7 @@ ipcMain.handle('album:listDir', async (e, dir, opts) => {
   });
   ipcMain.handle('album:recycleClear', () => {
     const bin = readBin();
-    for (const b of bin) { try { fs.unlinkSync(b.bin); } catch { /* ignore */ } }
+    for (const b of bin) { try { if (b.dir) fs.rmSync(b.bin, { recursive: true, force: true }); else fs.unlinkSync(b.bin); } catch { /* ignore */ } }
     writeBin([]);
     try { fs.rmdirSync(BIN_DIR); } catch { /* ignore */ }
     return { ok: true, count: bin.length };
@@ -1906,6 +1992,19 @@ app.whenReady().then(() => {
   registerMediaProtocol();
   loadGeo();
   registerIpc();
+  /* 本地音乐：扫描 / 标签 / 歌词 / 封面缓存 */
+  try {
+    require('./music').install({
+      ipcMain,
+      dialog,
+      shell,
+      dataDir: DATA_DIR,
+      cacheDir: path.join(DATA_DIR, 'cache'),
+      getWindow: () => win
+    });
+  } catch (err) {
+    console.error('[music] 模块挂载失败', err);
+  }
   Menu.setApplicationMenu(null);
   createWindow();
 

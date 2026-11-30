@@ -212,6 +212,7 @@
   const ICON = {
     folder: svg('<path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.6l1.5 1.8h5.5A2.2 2.2 0 0 1 18.5 9v6.4A2.2 2.2 0 0 1 16.3 17.6H5.2A2.2 2.2 0 0 1 3 15.4z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>'),
     archive: svg('<rect x="3.8" y="5" width="16.4" height="14" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9.3 5v5.6h5.4V5M9.3 13.6h5.4M12 16.2v.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>'),
+    stack: svg('<rect x="7.4" y="4.6" width="11.2" height="14.8" rx="2" fill="none" stroke="currentColor" stroke-width="1.35" transform="rotate(-7 13 12)"/><rect x="5.2" y="6.2" width="11.2" height="14.8" rx="2" fill="none" stroke="currentColor" stroke-width="1.35" transform="rotate(5 10.8 13.6)"/>', 13),
     clock: svg('<circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M12 8v4.4l3 1.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>'),
     pin: svg('<path d="M9.3 4.6h5.4l-.6 3.8 2.2 2.8H7.7l2.2-2.8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M12 11.4v7.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>', 13),
     pinFill: svg('<path d="M9.3 4.6h5.4l-.6 3.8 2.2 2.8H7.7l2.2-2.8z" fill="currentColor" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/><path d="M12 11.4v7.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>', 13),
@@ -267,13 +268,51 @@
   function toast(msg) {
     toastEl.textContent = msg;
     toastEl.hidden = false;
-    requestAnimationFrame(() => toastEl.classList.add('show'));
+    void toastEl.offsetWidth;
+    toastEl.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toastEl.classList.remove('show');
       setTimeout(() => { toastEl.hidden = true; }, 250);
     }, 2200);
   }
+
+  /* 删除撤销条：比 toast 多一个「撤销」，5 秒后自己走掉 */
+  const undoBar = $('#undoBar');
+  const undoText = $('#undoText');
+  let undoTimer = null;
+  let undoIds = [];
+
+  function hideUndo() {
+    clearTimeout(undoTimer);
+    undoTimer = null;
+    undoIds = [];
+    undoBar.classList.remove('show');
+    setTimeout(() => {
+      if (!undoBar.classList.contains('show')) undoBar.hidden = true;
+    }, 240);
+  }
+
+  function showUndo(msg, ids) {
+    undoIds = Array.isArray(ids) ? ids.slice() : [];
+    if (!undoIds.length) { toast(msg); return; }
+    undoText.textContent = msg;
+    undoBar.hidden = false;
+    void undoBar.offsetWidth; /* 先让 opacity:0 落地，再触发过渡，避免 rAF 被节流时一直半透明 */
+    undoBar.classList.add('show');
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(hideUndo, 5000);
+  }
+
+  $('#undoBtn').addEventListener('click', async () => {
+    const ids = undoIds.slice();
+    hideUndo();
+    if (!ids.length) return;
+    const r = await api.recycleRestore(ids);
+    toast(r && r.ok ? '已撤销删除' : '撤销失败，可从左侧回收站还原');
+    if (r && r.ok) await reloadViewKeepingPosition();
+  });
+  $('#undoClose').addEventListener('click', hideUndo);
 
   /* ───────────────────────── 数据加载 ───────────────────────── */
 
@@ -1034,12 +1073,13 @@
       const video = recs.find((b) => kindFromExt(extOf(b.name || b.bin)) === 'video') || null;
       const ext = extOf(primary.name || primary.bin);
       const isLive = recs.length > 1 && !!video;
+      const isFolder = !!primary.dir;
       const name = primary.gname || primary.name;
       const size = recs.reduce((n, b) => n + (b.size || 0), 0);
       return {
         id: 'bin:' + gid, binId: primary.id, binIds: recs.map((b) => b.id),
         path: primary.bin, videoPath: video ? video.bin : null,
-        name, ext, kind: isLive ? 'live' : kindFromExt(ext), size,
+        name, ext: isFolder ? '' : ext, kind: isFolder ? 'folder' : (isLive ? 'live' : kindFromExt(ext)), size: isFolder ? 0 : size,
         mtime: primary.time || 0, btime: primary.time || 0,
         origPath: primary.orig || '', virtual: true, isBin: true, gid
       };
@@ -1315,6 +1355,8 @@
     persist();
   }
 
+  /* 侧栏排序：长按 300ms 才进入拖拽（放大 + 阴影），拖动经过别的分组时用弹簧位移让位，
+     松手吸附到落点。触摸板和鼠标都走 pointer 事件，比原生 HTML5 拖拽顺手。 */
   function bindSideDrag() {
     const secs = Array.from(sidebar.querySelectorAll('.side-section'));
     secs.forEach((sec) => {
@@ -1322,35 +1364,69 @@
       if (!title || title.__dragBound) return;
       title.__dragBound = true;
       title.classList.add('sec-grip');
-      title.setAttribute('draggable', 'true');
-      title.addEventListener('dragstart', (e) => {
-        sec.classList.add('sec-dragging');
-        e.dataTransfer.setData('application/x-side-sec', sec.dataset.sec);
-        e.dataTransfer.effectAllowed = 'move';
+
+      let timer = 0;
+      let downY = 0;
+      let dragging = false;
+      let pointerId = 0;
+
+      const stop = () => { clearTimeout(timer); timer = 0; };
+
+      title.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || e.target.closest('button')) return;
+        pointerId = e.pointerId;
+        downY = e.clientY;
+        stop();
+        timer = setTimeout(() => {
+          timer = 0;
+          dragging = true;
+          sec.classList.add('sec-dragging');
+          try { title.setPointerCapture(pointerId); } catch { /* 部分环境不支持 */ }
+        }, 300);
       });
-      title.addEventListener('dragend', () => {
-        sec.classList.remove('sec-dragging');
-        $('.sec-drop-line') && $('.sec-drop-line').classList.remove('sec-drop-line');
-        saveSideOrder();
-      });
-      sec.addEventListener('dragover', (e) => {
-        if (!Array.from(e.dataTransfer.types).includes('application/x-side-sec')) return;
+
+      title.addEventListener('pointermove', (e) => {
+        if (!dragging) {
+          if (timer && Math.abs(e.clientY - downY) > 8) stop();
+          return;
+        }
         e.preventDefault();
-        sec.classList.add('sec-drop-line');
-      });
-      sec.addEventListener('dragleave', () => sec.classList.remove('sec-drop-line'));
-      sec.addEventListener('drop', (e) => {
-        const src = e.dataTransfer.getData('application/x-side-sec');
-        sec.classList.remove('sec-drop-line');
-        if (!src || src === sec.dataset.sec) return;
-        e.preventDefault();
-        const srcEl = sidebar.querySelector('.side-section[data-sec="' + src + '"]');
-        if (!srcEl) return;
-        const rect = sec.getBoundingClientRect();
+        const before = new Map();
+        Array.from(sidebar.querySelectorAll('.side-section')).forEach((s) => before.set(s, s.getBoundingClientRect()));
+        const target = Array.from(before.entries()).find(([s, r]) => s !== sec && e.clientY >= r.top && e.clientY <= r.bottom);
+        if (!target) return;
+        const [tgt, rect] = target;
         const after = e.clientY > rect.top + rect.height / 2;
-        sec.parentNode.insertBefore(srcEl, after ? sec.nextSibling : sec);
-        saveSideOrder();
+        if (tgt.nextSibling === sec || tgt.previousSibling === sec) return;
+        tgt.parentNode.insertBefore(sec, after ? tgt.nextSibling : tgt);
+        /* FLIP + 弹簧：先记住旧位置，重排后立刻补偿位移，再放回 0 */
+        Array.from(sidebar.querySelectorAll('.side-section')).forEach((s) => {
+          if (s === sec) return;
+          const old = before.get(s);
+          if (!old) return;
+          const now = s.getBoundingClientRect();
+          const dy = old.top - now.top;
+          if (!dy) return;
+          s.style.transition = 'none';
+          s.style.transform = 'translateY(' + dy.toFixed(1) + 'px)';
+          requestAnimationFrame(() => {
+            s.style.transition = 'transform .38s cubic-bezier(.2,1.45,.35,1)';
+            s.style.transform = '';
+          });
+        });
       });
+
+      const finish = () => {
+        stop();
+        if (!dragging) return;
+        dragging = false;
+        sec.classList.remove('sec-dragging');
+        Array.from(sidebar.querySelectorAll('.side-section')).forEach((s) => { s.style.transition = ''; s.style.transform = ''; });
+        saveSideOrder();
+      };
+      title.addEventListener('pointerup', finish);
+      title.addEventListener('pointercancel', finish);
+      title.addEventListener('lostpointercapture', finish);
     });
   }
 
@@ -1429,6 +1505,8 @@
   function folderEl(tile) {
     const card = el('article', 'card folder');
     card.dataset.dir = tile.rel;
+    /* 选择模式下文件夹也要能选中，所以同样记一个绝对路径 */
+    if (tile.path) card.dataset.path = tile.path;
     card.draggable = false;
     card.title = tile.name + ` · ${tile.total} 项`;
 
@@ -1461,10 +1539,21 @@
     return card;
   }
 
-  /* 音频 / 文档没有画面：用图标 + 扩展名做封面，保持版面干净 */
+  /* 音频 / 文档没有画面：用图标 + 扩展名 + 类型名做封面，一眼能看出是什么文件 */
   function kindCover(it, icon) {
-    const d = el('div', 'kind-cover');
-    d.innerHTML = icon + '<span>' + escapeHtml((it.ext || '').toUpperCase()) + '</span>';
+    const ext = String(it.ext || '').replace(/^\./, '').toUpperCase();
+    const kind = it.kind === 'audio' ? 'audio'
+      : it.kind === 'doc' ? 'doc'
+        : it.kind === 'archive' ? 'archive'
+          : (it.kind === 'video' || it.kind === 'live') ? 'video' : 'file';
+    const label = kind === 'audio' ? '音乐'
+      : kind === 'doc' ? '文档'
+        : kind === 'archive' ? '压缩包'
+          : kind === 'video' ? '视频' : '文件';
+    const d = el('div', 'kind-cover kind-' + kind);
+    d.innerHTML = icon
+      + '<span class="kc-ext">' + escapeHtml(ext || label) + '</span>'
+      + '<span class="kc-kind">' + escapeHtml(label) + '</span>';
     return d;
   }
 
@@ -1473,6 +1562,29 @@
     card.dataset.path = it.path;
     card.draggable = true;
     card.title = it.name;
+
+    if (it.kind === 'folder') {
+      /* 回收站里的整个文件夹 */
+      card.classList.add('archive-card', 'folder-card');
+      card.title = it.name + ' · 文件夹（已整目录移入回收站）';
+      const fthumb = el('div', 'thumb');
+      const fcover = el('div', 'kind-cover kind-archive archive-cover');
+      fcover.innerHTML = ICON.folder + '<span class="kc-ext">文件夹</span><span class="kc-kind">目录</span>';
+      fthumb.appendChild(fcover);
+      fthumb.appendChild(el('span', 'badge count', '文件夹'));
+      const fdot = el('span', 'sel-dot');
+      fdot.innerHTML = ICON.check;
+      fthumb.appendChild(fdot);
+      card.appendChild(fthumb);
+      const fcap = el('div', 'cap');
+      const fico = el('span', 'cap-ico');
+      fico.innerHTML = ICON.folder;
+      fcap.appendChild(fico);
+      fcap.appendChild(el('span', 'nm', niceName(it.name)));
+      card.appendChild(fcap);
+      if (it.path === S.active || S.selected.has(it.path)) card.classList.add('on');
+      return card;
+    }
 
     if (it.kind === 'archive') {
       card.classList.add('archive-card');
@@ -1724,6 +1836,8 @@
     renderGrid(reset !== false);
     renderChrome();
     if (S.viewerOpen) renderViewer();
+    /* 音频卡的封面和「歌名 · 歌手」跟着网格一起重绘，别让缩略图空着 */
+    try { window.AlbumMusic && window.AlbumMusic.syncCards && window.AlbumMusic.syncCards(); } catch { /* ignore */ }
   }
 
   function renderChrome() {
@@ -1931,6 +2045,13 @@
     if (S.active) showInspector(lookupItem(S.active));
   }
 
+  /* 选中的条目里哪些是文件夹（批量动作目前只处理文件，文件夹跳过并提示） */
+  function selectedDirs() {
+    const set = new Set((S.dirTiles || []).map((t) => t.path));
+    for (const i of S.filtered) if (i.kind === 'dir') set.add(i.path);
+    return Array.from(S.selected).filter((p) => set.has(p));
+  }
+
   function syncCardStates() {
     $$('.card', grid).forEach((c) => {
       c.classList.toggle('on', S.selected.has(c.dataset.path));
@@ -1971,6 +2092,7 @@
 
   function enterBatch(on) {
     S.batch = on;
+    document.body.classList.toggle('batch-mode', !!on);
     $('#btnSelect').textContent = on ? '完成' : '选择';
     if (!on) {
       S.selected.clear();
@@ -2219,6 +2341,835 @@
     box.innerHTML = (chips || '') + `<span class="chip chip-btn" data-addcat="1">＋ 加入分类</span>`;
   }
 
+  /* ───────────────────────── 卡片堆叠浏览 ───────────────────────── */
+
+  const stackView = $('#stackView');
+  const svStage = $('#svStage');
+  const svCount = $('#svCount');
+  const SV_LIMIT = 80;
+  const SV_FLY = 118;
+  let svList = [];
+  let svPos = 0;
+  let svBusy = false;
+
+  const svAutoBtn = $('#svAutoNext');
+  let svAutoNextOn = false;
+  try { svAutoNextOn = localStorage.getItem('luma.svAutoNext') === '1'; } catch { /* ignore */ }
+  if (svAutoBtn) {
+    svAutoBtn.classList.toggle('on', svAutoNextOn);
+    svAutoBtn.setAttribute('aria-pressed', svAutoNextOn ? 'true' : 'false');
+    svAutoBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    svAutoBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      svAutoNextOn = !svAutoNextOn;
+      svAutoBtn.classList.toggle('on', svAutoNextOn);
+      svAutoBtn.setAttribute('aria-pressed', svAutoNextOn ? 'true' : 'false');
+      try { localStorage.setItem('luma.svAutoNext', svAutoNextOn ? '1' : '0'); } catch { /* ignore */ }
+    });
+  }
+
+  /* 卡片里响着视频/实况/音乐时，先让全局音乐暂停；结束后再恢复。
+     160ms 的延迟用来避免从一张音频卡切到视频卡时，音乐短暂闪一下。 */
+  let svFocusCount = 0;
+  let svFocusTimer = 0;
+  function svFocusBegin() {
+    clearTimeout(svFocusTimer);
+    svFocusTimer = 0;
+    if (svFocusCount++ === 0) {
+      try { window.AlbumMusic && window.AlbumMusic.beginExternal && window.AlbumMusic.beginExternal(); } catch { /* ignore */ }
+    }
+  }
+  function svFocusEnd() {
+    if (svFocusCount > 0) svFocusCount--;
+    clearTimeout(svFocusTimer);
+    if (svFocusCount === 0) {
+      svFocusTimer = setTimeout(() => {
+        if (svFocusCount !== 0) return;
+        try { window.AlbumMusic && window.AlbumMusic.endExternal && window.AlbumMusic.endExternal(); } catch { /* ignore */ }
+      }, 160);
+    }
+  }
+  function svFocusReset() {
+    svFocusCount = 0;
+    clearTimeout(svFocusTimer);
+    svFocusTimer = 0;
+    try { window.AlbumMusic && window.AlbumMusic.endExternal && window.AlbumMusic.endExternal(); } catch { /* ignore */ }
+  }
+
+  function svFmtTime(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  function svStopCardMedia(card) {
+    if (!card) return;
+    card.querySelectorAll('video,audio').forEach((m) => {
+      try { m.pause(); } catch { /* ignore */ }
+    });
+  }
+
+  function svPlayVideo(video, card) {
+    if (!video) return;
+    /* 先让视频层显出来：playing 事件有时比首帧晚，否则会出现“有声音没画面” */
+    video.style.opacity = '1';
+    const im = card && card.querySelector('.sv-img');
+    if (im) im.style.opacity = '0';
+    try { video.muted = false; video.volume = 1; } catch { /* ignore */ }
+    try {
+      const pr = video.play();
+      if (pr && typeof pr.catch === 'function') {
+        pr.catch(() => {
+          if (!video.isConnected) return;
+          /* 自动播放策略拦截时退到静音播放，至少让画面动起来 */
+          try { video.muted = true; } catch { /* ignore */ }
+          try { const p2 = video.play(); if (p2 && typeof p2.catch === 'function') p2.catch(() => { /* ignore */ }); } catch { /* ignore */ }
+        });
+      }
+    } catch { /* ignore */ }
+  }
+
+  function svSetAudioButton(card) {
+    const btn = card.querySelector('.sv-audio-play');
+    const au = card.querySelector('.sv-audio-el');
+    if (!btn) return;
+    const on = !!au && !au.paused && !au.ended;
+    btn.innerHTML = on ? ICON.pause : ICON.play;
+    btn.classList.toggle('on', on);
+  }
+
+  function svTapMedia(card) {
+    const it = card && card._svItem;
+    if (!it) return;
+    if (it.kind === 'video') {
+      const v = card.querySelector('.sv-video');
+      if (!v) return;
+      if (!v.paused) { try { v.pause(); } catch { /* ignore */ } return; }
+      try { if (v.ended || card.dataset.videoDone === '1') v.currentTime = 0; } catch { /* ignore */ }
+      card.dataset.videoDone = '';
+      svPlayVideo(v, card);
+      return;
+    }
+    if (it.kind === 'live') {
+      const v = card.querySelector('.sv-live');
+      if (!v) return;
+      if (!v.paused) { try { v.pause(); } catch { /* ignore */ } return; }
+      try { if (v.ended || card.dataset.liveDone === '1') v.currentTime = 0; } catch { /* ignore */ }
+      card.dataset.liveDone = '';
+      const pr = v.play();
+      if (pr && typeof pr.catch === 'function') pr.catch(() => { /* ignore */ });
+      return;
+    }
+    if (it.kind === 'audio') {
+      const au = card.querySelector('.sv-audio-el');
+      if (!au) return;
+      if (!au.paused) { try { au.pause(); } catch { /* ignore */ } return; }
+      try { if (au.ended || card.dataset.audioDone === '1') au.currentTime = 0; } catch { /* ignore */ }
+      card.dataset.audioDone = '';
+      const pr = au.play();
+      if (pr && typeof pr.catch === 'function') pr.catch(() => { /* ignore */ });
+    }
+  }
+
+  /* PDF 公用加载器：卡片与全屏共用同一套配置 */
+  async function svOpenPdf(it) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdfjs/pdf.worker.min.js';
+    return pdfjsLib.getDocument({
+      url: mediaUrl(it.path),
+      cMapUrl: 'vendor/pdfjs/cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: 'vendor/pdfjs/standard_fonts/'
+    }).promise;
+  }
+
+  /* 卡片里的 PDF：按卡片宽度连续渲染全部页，正文区域直接滚动 */
+  async function svRenderPdfCard(pages, it) {
+    if (!pages) return;
+    const hint = pages.closest('.sv-doc') && pages.closest('.sv-doc').querySelector('.sv-doc-hint');
+    if (!window.pdfjsLib) {
+      if (hint) hint.textContent = 'PDF 预览不可用';
+      return;
+    }
+    try {
+      const pdf = await svOpenPdf(it);
+      if (!pages.isConnected) return;
+      pages.innerHTML = '';
+      const width = Math.max(238, Math.min(390, (pages.clientWidth || pages.parentElement.clientWidth || 372) - 2));
+      for (let n = 1; n <= pdf.numPages; n++) {
+        const page = await pdf.getPage(n);
+        const base = page.getViewport({ scale: 1 });
+        const scale = Math.max(0.45, Math.min(2.6, width / base.width));
+        const vp = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.className = 'sv-doc-pdf-page';
+        canvas.width = Math.round(vp.width);
+        canvas.height = Math.round(vp.height);
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        if (!pages.isConnected) return;
+        pages.appendChild(canvas);
+        canvas.classList.add('ready');
+        if (hint) hint.textContent = '第 ' + n + ' / ' + pdf.numPages + ' 页';
+      }
+      if (hint) hint.textContent = '共 ' + pdf.numPages + ' 页 · 可滚动预览';
+    } catch {
+      if (hint) hint.textContent = 'PDF 预览失败，可用全屏查看';
+    }
+  }
+
+  function svFace(it) {
+    const box = document.createElement('div');
+    box.className = 'sv-card';
+    box.dataset.path = it.path;
+    box._svItem = it;
+
+    if (it.kind === 'image' || it.kind === 'video' || it.kind === 'live') {
+      const im = document.createElement('img');
+      im.className = 'sv-img';
+      im.alt = '';
+      im.draggable = false;
+
+      /* 视频/实况不能把 mp4 直接塞进 <img>，必须走主进程抽帧缩略图 */
+      const fallback = () => {
+        if (box.querySelector('.kind-cover')) return;
+        im.remove();
+        const cover = kindCover(it, it.kind === 'video' ? ICON.video : it.kind === 'live' ? ICON.live : ICON.image);
+        cover.classList.add('sv-cover');
+        box.insertBefore(cover, box.firstChild);
+      };
+
+      im.addEventListener('load', () => im.classList.add('loaded'));
+      im.addEventListener('error', fallback, { once: true });
+
+      if (it.kind === 'image' && canDirect(it)) {
+        im.src = imgUrl(it);
+      } else {
+        const cached = thumbCache.get(it.path);
+        if (cached) {
+          im.src = cached;
+        } else {
+          let job = thumbPending.get(it.path);
+          if (!job) {
+            job = api.thumb(it).then((r) => {
+              thumbPending.delete(it.path);
+              if (r && r.url) thumbCache.set(it.path, r.url);
+              return r && r.url ? r.url : null;
+            }).catch(() => {
+              thumbPending.delete(it.path);
+              return null;
+            });
+            thumbPending.set(it.path, job);
+          }
+          job.then((url) => {
+            if (!box.isConnected) return;
+            if (url) im.src = url; else fallback();
+          });
+        }
+      }
+
+      box.appendChild(im);
+
+      if (it.kind === 'video') {
+        const v = document.createElement('video');
+        v.className = 'sv-video';
+        v.playsInline = true;
+        v.preload = 'none';
+        v.muted = false;
+        v.style.opacity = '0';
+        v.addEventListener('playing', () => {
+          /* 缩略帧和视频层同时存在，显式压掉图片，避免“有声音没画面” */
+          v.style.opacity = '1';
+          im.style.opacity = '0';
+          box.classList.add('sv-video-on');
+          box.dataset.videoDone = '';
+          svFocusBegin();
+        });
+        v.addEventListener('pause', () => {
+          v.style.opacity = '1';
+          im.style.opacity = '0';
+          box.classList.remove('sv-video-on');
+          svFocusEnd();
+        });
+        v.addEventListener('ended', () => {
+          v.style.opacity = '1';
+          im.style.opacity = '0';
+          box.classList.remove('sv-video-on');
+          box.dataset.videoDone = '1';
+          svFocusEnd();
+        });
+        v.addEventListener('error', () => {
+          v.style.opacity = '0';
+          im.style.opacity = '1';
+          box.classList.remove('sv-video-on');
+          const badge = box.querySelector('.sv-play');
+          if (badge) badge.classList.add('fail');
+        });
+        box.appendChild(v);
+        if (im.src) v.poster = im.currentSrc || im.src;
+        im.addEventListener('load', () => {
+          if (!v.poster) v.poster = im.currentSrc || im.src;
+        });
+      }
+
+      if (it.kind === 'live' && it.videoPath) {
+        const live = document.createElement('video');
+        live.className = 'sv-live';
+        live.muted = true;
+        live.autoplay = true;
+        live.loop = false;
+        live.playsInline = true;
+        live.preload = 'auto';
+        live.setAttribute('muted', '');
+        live.addEventListener('playing', () => {
+          box.classList.add('sv-live-on');
+          box.dataset.liveDone = '';
+          svFocusBegin();
+        });
+        live.addEventListener('pause', () => {
+          box.classList.remove('sv-live-on');
+          svFocusEnd();
+        });
+        live.addEventListener('ended', () => {
+          box.classList.remove('sv-live-on');
+          box.dataset.liveDone = '1';
+          svFocusEnd();
+        });
+        live.addEventListener('error', () => box.classList.remove('sv-live-on'));
+        box.appendChild(live);
+      }
+
+      if (it.kind === 'video' || it.kind === 'live') {
+        const badge = document.createElement('span');
+        badge.className = 'sv-play';
+        badge.innerHTML = ICON.play;
+        box.appendChild(badge);
+        const kindTag = document.createElement('span');
+        kindTag.className = 'sv-kind' + (it.kind === 'live' ? ' live' : '');
+        kindTag.textContent = it.kind === 'live' ? 'LIVE' : '视频';
+        box.appendChild(kindTag);
+      }
+    } else if (it.kind === 'audio') {
+      const wrap = document.createElement('div');
+      wrap.className = 'sv-audio';
+      const nm = niceName(it.name);
+      let hue = 0;
+      for (let i = 0; i < nm.length; i++) hue = (hue * 31 + nm.charCodeAt(i)) % 360;
+      const initial = (nm.trim().slice(0, 1) || '♪').toUpperCase();
+      wrap.innerHTML = `
+        <div class="sv-audio-halo"></div>
+        <div class="sv-audio-cover">
+          <div class="sv-audio-disc">
+            <div class="sv-audio-vinyl"></div>
+            <div class="sv-audio-art" style="--sv-h:${hue}">
+              <span class="sv-audio-cover-mark">${escapeHtml(initial)}</span>
+              <span class="sv-audio-art-ph">${ICON.music}</span>
+            </div>
+          </div>
+          <button class="sv-audio-play" type="button" title="播放 / 暂停">${ICON.play}</button>
+        </div>
+        <div class="sv-audio-meta">
+          <div class="sv-audio-title">${escapeHtml(nm)}</div>
+          <div class="sv-audio-sub">正在读取音频信息…</div>
+        </div>
+        <div class="sv-audio-lyric" aria-live="off"></div>
+        <div class="sv-audio-eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="sv-audio-progress"><i></i></div>
+        <div class="sv-audio-time"><span class="sv-audio-cur">0:00</span><span class="sv-audio-dur">--:--</span></div>
+        <audio class="sv-audio-el" preload="metadata"></audio>`;
+      box.appendChild(wrap);
+
+      const au = wrap.querySelector('.sv-audio-el');
+      const playBtn = wrap.querySelector('.sv-audio-play');
+      const titleEl = wrap.querySelector('.sv-audio-title');
+      const subEl = wrap.querySelector('.sv-audio-sub');
+      const curEl = wrap.querySelector('.sv-audio-cur');
+      const durEl = wrap.querySelector('.sv-audio-dur');
+      const progress = wrap.querySelector('.sv-audio-progress i');
+      const lyricEl = wrap.querySelector('.sv-audio-lyric');
+      let lyricLines = [];
+      let lastLyric = '';
+      const paintCardLyric = (time) => {
+        if (!lyricEl || !lyricLines.length) return;
+        let lo = 0, hi = lyricLines.length - 1, hit = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (lyricLines[mid].t <= time) { hit = mid; lo = mid + 1; }
+          else hi = mid - 1;
+        }
+        const text = hit >= 0 ? (lyricLines[hit].text || '') : '';
+        if (text === lastLyric) return;
+        lastLyric = text;
+        lyricEl.textContent = text;
+        lyricEl.classList.toggle('on', !!text);
+      };
+
+      playBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      playBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        svTapMedia(box);
+      });
+
+      au.addEventListener('playing', () => {
+        box.classList.add('sv-audio-on');
+        box.dataset.audioDone = '';
+        svFocusBegin();
+        svSetAudioButton(box);
+      });
+      au.addEventListener('pause', () => {
+        box.classList.remove('sv-audio-on');
+        svFocusEnd();
+        svSetAudioButton(box);
+      });
+      au.addEventListener('ended', () => {
+        box.classList.remove('sv-audio-on');
+        svFocusEnd();
+        box.dataset.audioDone = '1';
+        try { au.currentTime = 0; } catch { /* ignore */ }
+        if (progress) progress.style.width = '0%';
+        if (curEl) curEl.textContent = '0:00';
+        svSetAudioButton(box);
+        if (svAutoNextOn && svPos < svList.length - 1) {
+          setTimeout(svAdvance, 220);
+        } else {
+          subEl.textContent = '已播放完 · 点按可重播';
+        }
+      });
+      au.addEventListener('loadedmetadata', () => {
+        if (durEl) durEl.textContent = svFmtTime(au.duration);
+      });
+      au.addEventListener('timeupdate', () => {
+        if (curEl) curEl.textContent = svFmtTime(au.currentTime);
+        if (progress) {
+          const d = Number(au.duration) || 0;
+          progress.style.width = d ? (Math.min(1, au.currentTime / d) * 100).toFixed(2) + '%' : '0%';
+        }
+        paintCardLyric(au.currentTime);
+      });
+      au.addEventListener('error', () => {
+        subEl.textContent = '这个音频格式无法播放';
+        svSetAudioButton(box);
+      });
+
+      const paintAudioArt = (path) => {
+        if (!titleEl.isConnected) return;
+        const art = wrap.querySelector('.sv-audio-art');
+        if (!art) return;
+        if (path) {
+          art.style.backgroundImage = 'url("' + mediaUrl(path) + '")';
+          art.classList.add('has-art');
+          return;
+        }
+        /* 封面缓存还没写入时，先借用主页音乐卡已经解码好的缩略图 */
+        try {
+          const card = [...document.querySelectorAll('#grid .card')].find((x) => x.dataset.path === it.path);
+          const bg = card && card.querySelector('.thumb') ? getComputedStyle(card.querySelector('.thumb')).backgroundImage : '';
+          if (bg && bg !== 'none' && bg.includes('url(')) {
+            art.style.backgroundImage = bg;
+            art.classList.add('has-art');
+          }
+        } catch { /* ignore */ }
+      };
+      const retryAudioArt = (n = 0) => {
+        if (!titleEl.isConnected) return;
+        let path = '';
+        try {
+          path = (window.AlbumMusic && AlbumMusic.coverFor) ? (AlbumMusic.coverFor(it.path) || '') : '';
+        } catch { /* ignore */ }
+        if (path) { paintAudioArt(path); return; }
+        if (n < 10) setTimeout(() => retryAudioArt(n + 1), 700);
+      };
+      paintAudioArt('');
+      retryAudioArt();
+
+      /* 卡片浏览停留时间短，在线歌词单独补一次；主页播放器可能已经缓存 */
+      try {
+        api.music.enrich(it.path).then((e) => {
+          if (!titleEl.isConnected || !e) return;
+          if (!lyricLines.length && e.lyrics && e.lyrics.text && window.AlbumMusic && AlbumMusic.parseLyrics) {
+            lyricLines = AlbumMusic.parseLyrics(e.lyrics.text) || [];
+            if (lyricLines.length) paintCardLyric(Number(au.currentTime) || 0);
+          }
+          if (e.art) {
+            const has = wrap.querySelector('.sv-audio-art.has-art');
+            if (!has) paintAudioArt(e.art);
+          }
+        }).catch(() => { /* ignore */ });
+      } catch { /* ignore */ }
+
+      api.music.probe(it.path).then((t) => {
+        if (!titleEl.isConnected || !t) return;
+        titleEl.textContent = t.title || niceName(it.name);
+        const info = [t.artist, t.album].filter(Boolean).join(' · ');
+        subEl.textContent = info || niceName(it.name);
+        let artPath = t && t.art ? t.art : '';
+        if (!artPath && window.AlbumMusic && AlbumMusic.coverFor) {
+          try { artPath = AlbumMusic.coverFor(it.path) || ''; } catch { /* ignore */ }
+        }
+        if (artPath) paintAudioArt(artPath);
+        else retryAudioArt();
+        if (durEl && t.duration) durEl.textContent = svFmtTime(t.duration);
+        if (t.lyrics && t.lyrics.text && window.AlbumMusic && AlbumMusic.parseLyrics) {
+          lyricLines = AlbumMusic.parseLyrics(t.lyrics.text) || [];
+          if (lyricLines.length) paintCardLyric(au.currentTime || 0);
+        }
+      }).catch(() => { /* ignore */ });
+
+      const kindTag = document.createElement('span');
+      kindTag.className = 'sv-kind';
+      kindTag.textContent = '音乐';
+      box.appendChild(kindTag);
+    } else if (it.kind === 'doc') {
+      const isPdf = String(it.ext || '').toLowerCase() === 'pdf';
+      const doc = document.createElement('div');
+      doc.className = 'sv-doc' + (isPdf ? ' pdf' : '');
+      const ext = String(it.ext || '').replace(/^\./, '').toUpperCase() || 'DOC';
+      doc.innerHTML = `
+        <div class="sv-doc-head">
+          <span class="sv-doc-ico">${ICON.doc}</span>
+          <span class="sv-doc-title">${escapeHtml(niceName(it.name))}</span>
+          <span class="sv-doc-ext">${escapeHtml(ext)}</span>
+        </div>
+        <div class="sv-doc-body">
+          ${isPdf
+            ? '<div class="sv-doc-pages"><div class="sv-doc-loading">正在渲染 PDF…</div></div><div class="sv-doc-hint">PDF 多页预览</div>'
+            : '<div class="sv-doc-loading">正在读取预览…</div>'}
+        </div>`;
+      box.appendChild(doc);
+
+      if (isPdf) {
+        svRenderPdfCard(doc.querySelector('.sv-doc-pages'), it);
+      } else {
+        const body = doc.querySelector('.sv-doc-body');
+        api.previewDoc(it.path).then((r) => {
+          if (!body.isConnected) return;
+          body.innerHTML = '';
+          const pre = document.createElement('pre');
+          pre.className = 'sv-doc-text';
+          pre.textContent = (r && r.text) ? r.text.slice(0, 3200) : ((r && r.error) || '预览失败，可用全屏查看');
+          body.appendChild(pre);
+        }).catch(() => {
+          if (!body.isConnected) return;
+          body.innerHTML = '<div class="sv-doc-loading">预览失败，可用全屏查看</div>';
+        });
+      }
+
+      const kindTag = document.createElement('span');
+      kindTag.className = 'sv-kind';
+      kindTag.textContent = '文档';
+      box.appendChild(kindTag);
+    } else {
+      box.appendChild(kindCover(it, ICON.doc));
+    }
+
+    if (it.kind !== 'audio' && it.kind !== 'doc') {
+      const nm = document.createElement('span');
+      nm.className = 'sv-name';
+      nm.textContent = niceName(it.name);
+      box.appendChild(nm);
+    }
+
+    box.addEventListener('svtap', () => svTapMedia(box));
+    svBindDrag(box);
+    return box;
+  }
+
+  /* 视频卡片：只有最上面一张自动播放，其余保持抽帧静态画面 */
+  function svPrimeVideo(card, front) {
+    const v = card.querySelector('.sv-video');
+    if (!v) return;
+    if (!front) {
+      try { v.pause(); } catch { /* ignore */ }
+      card.classList.remove('sv-video-on');
+      return;
+    }
+    if (lib.settings.videoAutoplay === false) return;
+    if (card.dataset.videoDone === '1') return;
+    if (!v.getAttribute('src')) {
+      v.src = mediaUrl(card._svItem.path);
+      v.load();
+    }
+    if (v.paused) svPlayVideo(v, card);
+  }
+
+  /* 实况卡片：只播放一次，播完回到静态帧；点按可重播 */
+  function svKickLive(live, card) {
+    const go = () => {
+      if (!live || !live.isConnected || card !== svStage.firstElementChild) return;
+      if (!live.paused || card.dataset.liveDone === '1') return;
+      try {
+        const pr = live.play();
+        if (pr && typeof pr.catch === 'function') pr.catch(() => { /* ignore */ });
+      } catch { /* ignore */ }
+    };
+    go();
+    setTimeout(go, 380);
+    setTimeout(go, 900);
+  }
+
+  function svPrimeLive(card, front) {
+    const live = card.querySelector('.sv-live');
+    if (!live) return;
+    if (!front) {
+      try { live.pause(); } catch { /* ignore */ }
+      card.classList.remove('sv-live-on');
+      return;
+    }
+    if (lib.settings.livePlay === false) return;
+    if (card.dataset.liveDone === '1') return;
+    const it = card._svItem;
+    if (!it || !it.videoPath) return;
+    if (!live.getAttribute('src')) {
+      const play = (path) => {
+        if (!live.isConnected || !path) return;
+        live.src = mediaUrl(path);
+        live.autoplay = true;
+        live.load();
+        live.addEventListener('loadeddata', () => svKickLive(live, card), { once: true });
+        svKickLive(live, card);
+      };
+      api.prepareVideo(it).then((r) => play((r && r.path) || it.videoPath))
+        .catch(() => play(it.videoPath));
+      return;
+    }
+    svKickLive(live, card);
+  }
+
+  /* 音频卡片：自动播放；播放完按开关决定是否自动翻下一张 */
+  function svPrimeAudio(card, front) {
+    const au = card.querySelector('.sv-audio-el');
+    if (!au) return;
+    if (!front) {
+      try { au.pause(); } catch { /* ignore */ }
+      card.classList.remove('sv-audio-on');
+      svSetAudioButton(card);
+      return;
+    }
+    if (card.dataset.audioDone === '1') return;
+    if (!au.getAttribute('src')) {
+      au.src = mediaUrl(card._svItem.path);
+      au.load();
+    }
+    if (au.paused) {
+      const pr = au.play();
+      if (pr && typeof pr.catch === 'function') pr.catch(() => {
+        const sub = card.querySelector('.sv-audio-sub');
+        if (sub) sub.textContent = '点按播放按钮开始播放';
+      });
+    }
+  }
+
+  function svPrimeMedia(card, front) {
+    if (!card) return;
+    svPrimeLive(card, front);
+    svPrimeVideo(card, front);
+    svPrimeAudio(card, front);
+  }
+
+  function svPaintStack() {
+    const nodes = Array.from(svStage.children);
+    nodes.forEach((n, i) => {
+      if (i > 2) { n.remove(); return; }
+      n.style.transition = 'transform .34s cubic-bezier(.2,.9,.24,1), opacity .3s ease';
+      n.style.transform = 'translateY(' + (i * 14) + 'px) scale(' + (1 - i * 0.05).toFixed(3) + ')';
+      n.style.opacity = i > 1 ? '0.5' : '1';
+      n.style.zIndex = String(10 - i);
+      n.style.pointerEvents = i === 0 ? 'auto' : 'none';
+    });
+    if (nodes[0]) svPrimeMedia(nodes[0], true);
+    nodes.slice(1).forEach((n) => svPrimeMedia(n, false));
+
+    const front = svList[svPos];
+    if (svAutoBtn) {
+      const show = !!front && front.kind === 'audio';
+      svAutoBtn.style.display = show ? 'inline-flex' : 'none';
+    }
+    svCount.textContent = svList.length ? Math.min(svPos + 1, svList.length) + ' / ' + svList.length : '';
+  }
+
+  function svFill() {
+    while (svStage.children.length < 3 && svPos + svStage.children.length < svList.length) {
+      svStage.appendChild(svFace(svList[svPos + svStage.children.length]));
+    }
+    svPaintStack();
+  }
+
+  /* 自动下一首用：把顶张飞出去，下一张补位 */
+  function svAdvance() {
+    if (svBusy || svPos >= svList.length - 1) return;
+    svBusy = true;
+    const card = svStage.firstElementChild;
+    if (!card) {
+      svPos = Math.min(svPos + 1, Math.max(0, svList.length - 1));
+      svBusy = false;
+      svFill();
+      return;
+    }
+    svStopCardMedia(card);
+    card.style.transition = 'transform .34s cubic-bezier(.3,.7,.2,1), opacity .26s ease';
+    card.style.transform = 'translate(-128%, 26px) rotate(-17deg)';
+    card.style.opacity = '0';
+    setTimeout(() => {
+      card.remove();
+      svPos = Math.min(svPos + 1, Math.max(0, svList.length - 1));
+      svBusy = false;
+      svFill();
+    }, 300);
+  }
+
+  function svBindDrag(card) {
+    let sx = 0;
+    let sy = 0;
+    let dx = 0;
+    let dy = 0;
+    let down = false;
+    let t0 = 0;
+    let pid = 0;
+    card.addEventListener('pointerdown', (e) => {
+      if (svBusy || e.button !== 0) return;
+      /* 文档正文、音频按钮等区域保留自己的滚动/点击，不抢成拖拽 */
+      if (e.target.closest('.sv-doc-body, .sv-doc-pdf, .sv-audio-play, .sv-audio-el, button')) return;
+      down = true;
+      pid = e.pointerId;
+      sx = e.clientX;
+      sy = e.clientY;
+      dx = 0;
+      dy = 0;
+      t0 = Date.now();
+      card.style.transition = 'none';
+      try { card.setPointerCapture(pid); } catch { /* ignore */ }
+    });
+    card.addEventListener('pointermove', (e) => {
+      if (!down) return;
+      dx = e.clientX - sx;
+      dy = e.clientY - sy;
+      const rot = Math.max(-16, Math.min(16, dx / 22));
+      card.style.transform = 'translate(' + dx.toFixed(1) + 'px,' + (dy * .35).toFixed(1) + 'px) rotate(' + rot.toFixed(2) + 'deg)';
+      card.style.opacity = String(1 - Math.min(.10, Math.abs(dx) / 1600));
+      const next = card.nextElementSibling;
+      if (next) {
+        const k = Math.min(1, Math.abs(dx) / SV_FLY);
+        next.style.transition = 'none';
+        next.style.transform = 'translateY(' + (14 * (1 - k)).toFixed(1) + 'px) scale(' + (0.95 + 0.05 * k).toFixed(3) + ')';
+        next.style.opacity = String(0.5 + 0.5 * k);
+      }
+    });
+    const finish = () => {
+      if (!down) return;
+      down = false;
+      const dt = Math.max(1, Date.now() - t0);
+      const vx = dx / dt;
+      if (!(Math.abs(dx) > SV_FLY || Math.abs(vx) > .5)) {
+        card.style.transition = 'transform .42s cubic-bezier(.2,1.5,.4,1), opacity .3s ease';
+        card.style.transform = '';
+        card.style.opacity = '1';
+        const next = card.nextElementSibling;
+        if (next) {
+          next.style.transition = 'transform .38s cubic-bezier(.2,.9,.3,1), opacity .3s ease';
+          next.style.transform = 'translateY(14px) scale(0.95)';
+          next.style.opacity = '0.5';
+        }
+        svPaintStack();
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) {
+          try { card.dispatchEvent(new CustomEvent('svtap')); } catch { /* ignore */ }
+        }
+        return;
+      }
+      svBusy = true;
+      const dir = dx > 0 ? 1 : -1;
+      card.style.transition = 'transform .34s cubic-bezier(.3,.7,.2,1), opacity .3s ease';
+      card.style.transform = 'translate(' + (dir * 132) + '%, 30px) rotate(' + (dir * 18) + 'deg)';
+      card.style.opacity = '0';
+      const next = card.nextElementSibling;
+      if (next) {
+        next.style.transition = 'transform .32s cubic-bezier(.2,.9,.3,1), opacity .3s ease';
+        next.style.transform = 'translateY(0) scale(1)';
+        next.style.opacity = '1';
+      }
+      svStopCardMedia(card);
+      setTimeout(() => {
+        card.remove();
+        svPos = Math.min(svPos + 1, Math.max(0, svList.length - 1));
+        svBusy = false;
+        svFill();
+      }, 300);
+    };
+    card.addEventListener('pointerup', finish);
+    card.addEventListener('pointercancel', finish);
+  }
+
+  function openStack(pool, startIdx) {
+    const source = (Array.isArray(pool) && pool.length) ? pool : (S.filtered || []);
+    const list = source.filter((x) => x && x.kind !== 'archive');
+    if (!list.length) { toast('这里还没有可翻阅的素材'); return; }
+
+    /* 从哪里打开就从哪里开始：全屏用当前项，网格用当前选中项。
+       以前 #btnStack 把 MouseEvent 当成 pool 传进来，startIdx 丢失，所以永远从第 1 张开始。 */
+    let start = Number.isFinite(startIdx) ? startIdx : -1;
+    if (start < 0) {
+      const preferred = (S.viewerOpen && S.viewerList && S.viewerList[S.viewerIdx])
+        ? S.viewerList[S.viewerIdx].path
+        : (S.active || '');
+      start = preferred ? list.findIndex((x) => x.path === preferred) : 0;
+    }
+    if (!Number.isFinite(start) || start < 0) start = 0;
+    start = Math.min(start, list.length - 1);
+
+    if (S.viewerOpen) {
+      try { stopViewerMedia(); } catch { /* ignore */ }
+    }
+    svFocusReset();
+    const begin = start >= SV_LIMIT ? start : 0;
+    svList = list.slice(begin, begin + SV_LIMIT);
+    svPos = Math.max(0, Math.min(svList.length - 1, start - begin));
+    svStage.innerHTML = '';
+    stackView.hidden = false;
+    stackView.style.display = 'flex';
+    document.body.classList.add('stack-open');
+    requestAnimationFrame(() => stackView.classList.add('show'));
+    svFill();
+  }
+
+  /* 返回 = 真正回到主网格。如果是从全屏打开的，不只收卡片层，
+     还要把全屏查看器一起收掉，否则看起来像“点了没反应”。 */
+  function closeStack() {
+    if (stackView.hidden) return;
+    stackView.classList.remove('show');
+    stackView.hidden = true;
+    stackView.style.display = 'none';
+    document.body.classList.remove('stack-open');
+    svStage.querySelectorAll('video,audio').forEach((m) => {
+      try { m.pause(); } catch { /* ignore */ }
+    });
+    svStage.innerHTML = '';
+    svFocusReset();
+    if (svAutoBtn) svAutoBtn.style.display = 'none';
+    if (S.viewerOpen) closeViewer();
+  }
+
+  $('#btnStack').addEventListener('click', () => {
+    const preferred = S.active || '';
+    const idx = preferred ? S.filtered.findIndex((x) => x.path === preferred) : 0;
+    openStack(S.filtered, idx >= 0 ? idx : 0);
+  });
+  $('#svClose').addEventListener('pointerdown', (e) => {
+    /* 不在这里关闭：先保证指针事件落在按钮上，再在 pointerup/click 收层 */
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  const svCloseHit = (e) => !!(e && e.target && e.target.closest && e.target.closest('#svClose'));
+  document.addEventListener('pointerup', (e) => {
+    if (!stackView.hidden && svCloseHit(e)) closeStack();
+  }, true);
+  $('#svClose').addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!stackView.hidden) closeStack();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !stackView.hidden) { closeStack(); e.preventDefault(); }
+  });
+
   /* ───────────────────────── 全屏预览 ───────────────────────── */
 
   let chromeTimer = null;
@@ -2236,38 +3187,70 @@
   }
 
   async function renderPdfPreview(it) {
-    const canvas = viewer.querySelector('#pdfCanvas');
-    if (!canvas || !window.pdfjsLib) return;
+    const pages = viewer.querySelector('#pdfPages');
+    if (!pages || !window.pdfjsLib) return;
     const wrap = viewer.querySelector('#pdfWrap');
     const loading = viewer.querySelector('#pdfLoading');
     const tip = viewer.querySelector('#pdfTip');
     try {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdfjs/pdf.worker.min.js';
-      const pdf = await pdfjsLib.getDocument({
-        url: mediaUrl(it.path),
-        cMapUrl: 'vendor/pdfjs/cmaps/',
-        cMapPacked: true,
-        standardFontDataUrl: 'vendor/pdfjs/standard_fonts/'
-      }).promise;
-      if (!canvas.isConnected) return;
-      const page = await pdf.getPage(1);
-      const base = page.getViewport({ scale: 1 });
-      const maxW = Math.max(320, Math.min(980, viewer.clientWidth - 160));
-      const maxH = Math.max(260, Math.min(680, viewer.clientHeight - 210));
-      const scale = Math.max(0.6, Math.min(2.4, maxW / base.width, maxH / base.height));
-      const vp = page.getViewport({ scale });
-      canvas.width = Math.round(vp.width);
-      canvas.height = Math.round(vp.height);
-      const ctx = canvas.getContext('2d', { alpha: false });
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
-      if (!canvas.isConnected) return;
-      if (wrap) wrap.classList.add('ready');
-      if (loading) loading.hidden = true;
-      if (tip) tip.textContent = `第 1 / ${pdf.numPages} 页 · 完整内容请用默认应用打开`;
+      const pdf = await svOpenPdf(it);
+      if (!pages.isConnected) return;
+      pages.innerHTML = '';
+      const width = Math.max(340, Math.min(860, (wrap && wrap.clientWidth ? wrap.clientWidth : viewer.clientWidth - 160) - 28));
+      for (let n = 1; n <= pdf.numPages; n++) {
+        const page = await pdf.getPage(n);
+        const base = page.getViewport({ scale: 1 });
+        const scale = Math.max(0.6, Math.min(2.2, width / base.width));
+        const vp = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.className = 'doc-pdf-page';
+        canvas.width = Math.round(vp.width);
+        canvas.height = Math.round(vp.height);
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        if (!pages.isConnected) return;
+        pages.appendChild(canvas);
+        if (n === 1) {
+          if (wrap) wrap.classList.add('ready');
+          if (loading) loading.hidden = true;
+        }
+        if (tip) tip.textContent = '第 ' + n + ' / ' + pdf.numPages + ' 页 · 可滚动预览全部';
+      }
+      if (tip) tip.textContent = '共 ' + pdf.numPages + ' 页 · 可滚动预览全部';
     } catch (e) {
       if (loading) loading.textContent = 'PDF 预览失败，请点下面「用默认应用打开」';
+    }
+  }
+
+  /* 缩略图 ↔ 全屏的共享元素动画：只动 transform / opacity，交给合成器 */
+  function viewerTargetEl() {
+    return viewer.querySelector('.viewer-stage img, .viewer-stage video, .viewer-stage .media-doc, .viewer-stage .live-box');
+  }
+
+  function cardRectFor(path) {
+    const card = Array.from(grid.children).find((c) => c.dataset.path === path);
+    if (!card) return null;
+    const th = card.querySelector('.thumb') || card;
+    return th.getBoundingClientRect();
+  }
+
+  function zoomRun(el, rect, reverse) {
+    const to = el.getBoundingClientRect();
+    if (!to.width || !to.height) return null;
+    const sx = Math.max(0.03, rect.width / to.width);
+    const sy = Math.max(0.03, rect.height / to.height);
+    const tx = (rect.left + rect.width / 2) - (to.left + to.width / 2);
+    const ty = (rect.top + rect.height / 2) - (to.top + to.height / 2);
+    const small = 'translate(' + tx.toFixed(1) + 'px,' + ty.toFixed(1) + 'px) scale(' + sx.toFixed(3) + ',' + sy.toFixed(3) + ')';
+    const frames = reverse
+      ? [{ transform: 'none', opacity: 1 }, { transform: small, opacity: 0 }]
+      : [{ transform: small, opacity: 0 }, { transform: 'none', opacity: 1 }];
+    try {
+      return el.animate(frames, { duration: reverse ? 250 : 400, easing: 'cubic-bezier(.2,.9,.24,1)' });
+    } catch {
+      return null;
     }
   }
 
@@ -2277,6 +3260,8 @@
     const list = raw.filter((x) => x && x.kind !== 'archive');
     const idx = list.findIndex((i) => i.path === path);
     if (idx < 0) return;
+    /* 音乐有自己的播放器，双击音频不再进入图片式全屏查看器 */
+    if (list[idx].kind === 'audio' && !opts.allowAudio) return;
     S.viewerList = list;
     S.viewerReturnAI = !aiView.hidden;
     aiView.hidden = true;
@@ -2287,6 +3272,8 @@
     S.viewerScreen = false;
     S.slideshow = !!opts.slideshow;
     S.slideshowPaused = false;
+    /* 幻灯片播放时整个底部音乐播放器都不该出现，交给 CSS 统一收起 */
+    document.body.classList.toggle('slideshow-open', !!S.slideshow);
     clearTimeout(S.slideTimer);
     if (insMapObj) { try { insMapObj.remove(); } catch { /* ignore */ } insMapObj = null; }
     try { api.setFullscreen(false); } catch { /* ignore */ }
@@ -2299,6 +3286,16 @@
     renderViewer();
     if (opts.screen) toggleViewerScreen(true);
     if (S.slideshow) scheduleSlide();
+    /* 从网格缩略图的位置放大过来，位置对不上就不放动画 */
+    if (!opts.screen && !S.slideshow && !opts.noZoom) {
+      const from = cardRectFor(path);
+      if (from) {
+        requestAnimationFrame(() => {
+          const el = viewerTargetEl();
+          if (el) zoomRun(el, from, false);
+        });
+      }
+    }
   }
 
   function toggleViewerScreen(force) {
@@ -2337,17 +3334,18 @@
   }
 
   function closeViewer() {
+    const cur = S.viewerList && S.viewerList[S.viewerIdx];
     closeInfoEditor();
     document.body.classList.remove('viewer-open');
     document.body.classList.remove('viewer-screen');
     S.viewerOpen = false;
     S.viewerList = null;
     clearSlideshow();
+    document.body.classList.remove('slideshow-open');
     S.viewerScreen = false;
     viewer.classList.remove('screen');
     try { api.setFullscreen(false); } catch { /* ignore */ }
     S.hoverY = null;
-    viewer.hidden = true;
     clearTimeout(chromeTimer);
     viewer.classList.remove('chrome-hidden');
     viewer.classList.remove('sheet-open');
@@ -2357,19 +3355,42 @@
       S.viewerReturnAI = false;
     }
     if (sheetMap) { try { sheetMap.remove(); } catch { /* ignore */ } sheetMap = null; }
-    stopViewerMedia();
-    viewer.innerHTML = '';
+
+    /* 关掉时缩回它原来的缩略图位置；找不到卡片就直接收 */
+    const backRect = cur ? cardRectFor(cur.path) : null;
+    const target = backRect ? viewerTargetEl() : null;
+    const anim = target ? zoomRun(target, backRect, true) : null;
+    const finish = () => {
+      viewer.hidden = true;
+      stopViewerMedia();
+      viewer.innerHTML = '';
+    };
+    if (anim) setTimeout(finish, 240);
+    else finish();
   }
 
 
   /* 切换素材 / 退出预览前，先把旧视频、音频彻底停掉并清空 src。
      只靠 innerHTML 替换时，Chromium 有时会继续播放上一段视频的声音。 */
   function stopViewerMedia() {
+    viewerMusicFocus(false);
     viewer.querySelectorAll('video, audio').forEach((m) => {
       try { m.pause(); } catch { /* ignore */ }
       try { m.muted = true; m.volume = 0; } catch { /* ignore */ }
       try { m.removeAttribute('src'); m.load(); } catch { /* ignore */ }
     });
+  }
+
+  /* 全屏播放视频/实况/音频时也让全局音乐让位；关闭或切走时恢复 */
+  let viewerMusicDucked = false;
+  function viewerMusicFocus(on) {
+    const next = !!on;
+    if (next === viewerMusicDucked) return;
+    viewerMusicDucked = next;
+    try {
+      if (next && window.AlbumMusic && window.AlbumMusic.beginExternal) window.AlbumMusic.beginExternal();
+      if (!next && window.AlbumMusic && window.AlbumMusic.endExternal) window.AlbumMusic.endExternal();
+    } catch { /* ignore */ }
   }
 
   function renderViewer() {
@@ -2380,6 +3401,7 @@
     viewer.classList.toggle('screen', !!S.viewerScreen);
     viewer.classList.toggle('windowed', !S.viewerScreen);
     viewer.classList.toggle('slideshow', !!S.slideshow);
+    document.body.classList.toggle('slideshow-open', !!S.slideshow);
     const list = S.viewerList || S.filtered;
     if (!list.length) { closeViewer(); return; }
     S.viewerIdx = Math.max(0, Math.min(list.length - 1, S.viewerIdx));
@@ -2400,8 +3422,9 @@
     } else if (it.kind === 'doc') {
       const isPdf = String(it.ext || '').toLowerCase() === 'pdf';
       media.push(`<div class="media-doc doc-view${isPdf ? ' pdf-view' : ''}" id="docView">
-        ${isPdf ? '' : `<div class="md-ico">${ICON.doc}</div><div class="md-name">${escapeHtml(niceName(it.name))}</div>`}
-        ${isPdf ? `<div class="doc-pdf-wrap" id="pdfWrap"><canvas id="pdfCanvas"></canvas><div class="doc-pdf-loading" id="pdfLoading">正在渲染 PDF…</div></div><div class="doc-pdf-tip" id="pdfTip">仅预览第一页，完整内容请用默认应用打开</div>` : `<pre class="md-body" id="docBody">正在读取…</pre>`}
+        ${isPdf
+          ? `<div class="doc-pdf-wrap pdf-wrap" id="pdfWrap"><div class="doc-pdf-pages" id="pdfPages"></div><div class="doc-pdf-loading" id="pdfLoading">正在渲染 PDF…</div></div><div class="doc-pdf-tip" id="pdfTip">正在读取 PDF…</div>`
+          : `<div class="md-head"><div class="md-ico">${ICON.doc}</div><div class="md-name">${escapeHtml(niceName(it.name))}</div></div><pre class="md-body" id="docBody">正在读取…</pre>`}
         <div class="md-acts"><button data-act="openExt">用默认应用打开</button><button data-act="reveal">在文件夹中显示</button></div>
       </div>`);
     } else if (it.kind === 'video') {
@@ -2418,6 +3441,7 @@
       media.push(`<div class="viewer-fallback"><div style="font-size:13px">正在载入预览…</div></div>`);
     }
 
+    const canStack = list.length > 1 && !S.slideshow && it.kind !== 'doc' && it.kind !== 'audio';
     viewer.innerHTML = `
       <div class="viewer-bg" id="viewerBg"></div>
       <div class="viewer-stage">
@@ -2436,6 +3460,7 @@
           </div>
         </div>
       </div>
+      ${canStack ? `<button class="stack-entry" data-act="stack" title="打开卡片堆叠"><span class="stack-entry-ico">${ICON.stack}</span><span>卡片堆叠</span><b>${list.length}</b></button>` : ''}
       ${S.slideshow ? '' : `<div class="viewer-sheet" id="viewerSheet">
         <div class="sheet-grip"></div>
         <div class="sheet-inner" id="sheetInner"></div>
@@ -2711,8 +3736,16 @@
       }, 2000);
     }
 
+    viewer.querySelectorAll('video,audio').forEach((m) => {
+      m.addEventListener('play', () => viewerMusicFocus(true));
+      m.addEventListener('pause', () => viewerMusicFocus(false));
+      m.addEventListener('ended', () => viewerMusicFocus(false));
+    });
+
     /* 文本文档直接读出来预览，其他格式交给默认应用 */
-    if (viewer.querySelector('#pdfCanvas')) renderPdfPreview(it);
+    const pdfWrap = viewer.querySelector('#pdfWrap');
+    if (pdfWrap) pdfWrap.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+    if (viewer.querySelector('#pdfPages')) renderPdfPreview(it);
     const docBody = viewer.querySelector('#docBody');
     if (docBody) {
       api.previewDoc(it.path).then((r) => {
@@ -3719,7 +4752,7 @@
 
   /* 幻灯片：从当前素材开始，铺满屏幕自动轮播 */
   $('#btnSlideshow').addEventListener('click', () => {
-    const list = S.filtered.filter((x) => x && x.kind !== 'archive');
+    const list = S.filtered.filter((x) => x && x.kind !== 'archive' && x.kind !== 'audio');
     if (!list.length) { toast('当前没有可播放的素材'); return; }
     const start = S.active && list.some((x) => x.path === S.active) ? S.active : list[0].path;
     openViewer(start, list, { slideshow: true });
@@ -4000,10 +5033,13 @@
   function collectFiles(paths) {
     const files = [];
     const seen = new Set();
+    const dirSet = new Set((S.dirTiles || []).map((t) => t.path));
     for (const p of paths) {
+      const add = (f) => { if (f && !seen.has(String(f).toLowerCase())) { seen.add(String(f).toLowerCase()); files.push(f); } };
+      /* 文件夹整目录处理，不拆成里面的文件 */
+      if (dirSet.has(p)) { add(p); continue; }
       const it = S.byPath.get(p) || itemForPath(p);
       if (!it) continue;
-      const add = (f) => { if (f && !seen.has(String(f).toLowerCase())) { seen.add(String(f).toLowerCase()); files.push(f); } };
       add(it.path);
       if (it.kind === 'live' && it.videoPath) add(it.videoPath);
     }
@@ -4014,7 +5050,15 @@
   function collectDeleteGroups(paths) {
     const groups = [];
     const seen = new Set();
+    const dirSet = new Set((S.dirTiles || []).map((t) => t.path));
     for (const p of paths) {
+      if (dirSet.has(p)) {
+        if (!seen.has(p)) {
+          seen.add(p);
+          groups.push({ files: [p], gid: 'g:folder:' + String(p).toLowerCase(), gname: p.split(/[\\/]/).pop(), kind: 'folder' });
+        }
+        continue;
+      }
       const it = S.byPath.get(p) || itemForPath(p);
       if (!it || seen.has(it.path)) continue;
       seen.add(it.path);
@@ -4026,6 +5070,54 @@
       if (it.kind === 'live' && it.videoPath) seen.add(it.videoPath);
     }
     return groups;
+  }
+
+  /* 删除后保持当前目录：只从当前内存列表里摘掉文件，不重新扫描、不重置 S.dir / S.mode */
+  function removeDeletedFromView(paths) {
+    const dead = new Set((paths || []).map((p) => String(p).toLowerCase()));
+    if (!dead.size) return;
+    /* 整个文件夹被删：它下面的所有条目一起从列表里摘掉 */
+    const norm = (x) => String(x).toLowerCase().replace(/\\/g, '/');
+    const deadDirs = (S.dirTiles || [])
+      .filter((t) => dead.has(String(t.path).toLowerCase()))
+      .map((t) => norm(t.path) + '/');
+    const kept = [];
+    for (const it of S.items) {
+      const own = [it.path, it.videoPath].filter(Boolean).map((p) => String(p).toLowerCase());
+      if (own.some((p) => dead.has(p))) continue;
+      if (deadDirs.length && own.some((p) => deadDirs.some((d) => norm(p).startsWith(d)))) continue;
+      kept.push(it);
+    }
+    S.items = kept;
+    S.byPath = new Map(S.items.map((it) => [it.path, it]));
+    const counts = { total: S.items.length, image: 0, video: 0, live: 0, audio: 0, doc: 0, archive: 0 };
+    for (const it of S.items) if (Object.prototype.hasOwnProperty.call(counts, it.kind)) counts[it.kind] += 1;
+    S.counts = counts;
+    for (const p of Array.from(S.selected)) if (dead.has(String(p).toLowerCase())) S.selected.delete(p);
+    if (S.active && dead.has(String(S.active).toLowerCase())) S.active = null;
+    lib.manualHidden = (lib.manualHidden || []).filter((p) => !Array.from(dead).some((d) => hiddenEntryMatches(p, d)));
+    lib.categories = (lib.categories || []).map((c) => ({ ...c, items: (c.items || []).filter((p) => !dead.has(String(p).toLowerCase())) }));
+    persist();
+    buildDirTree();
+    refreshHiddenPaths().then(renderSidebar);
+    renderList(true);
+    if (!S.active) showInspector(null);
+  }
+
+  /* 撤销删除后重扫当前根目录，但保留正在看的子目录 / 筛选 / 搜索，不跳回上一级 */
+  async function reloadViewKeepingPosition() {
+    if (!S.root) return;
+    const keep = { dir: S.dir, mode: S.mode, payload: S.payload, filter: S.filter, query: S.query, flat: S.flat };
+    await openFolder(S.root);
+    S.dir = keep.dir;
+    S.mode = keep.mode;
+    S.payload = keep.payload;
+    S.filter = keep.filter;
+    S.query = keep.query;
+    S.flat = keep.flat;
+    searchInput.value = keep.query;
+    syncFilterButtons();
+    renderAll();
   }
 
   /* 移动分组：实况包目录整体移动；普通素材仍按文件移动 */
@@ -4121,7 +5213,15 @@
   grid.addEventListener('click', (e) => {
     const card = e.target.closest('.card');
     if (!card) return;
-    if (card.dataset.dir !== undefined) { enterDir(card.dataset.dir || ''); return; }
+    if (card.dataset.dir !== undefined) {
+      /* 多选模式（或按住 Ctrl）下点文件夹是「选中它」，不是进目录 */
+      if (S.batch || e.ctrlKey || e.metaKey) {
+        if (card.dataset.path) setActive(card.dataset.path, { multi: true, reveal: false });
+        return;
+      }
+      enterDir(card.dataset.dir || '');
+      return;
+    }
     const p = card.dataset.path;
     const multi = e.ctrlKey || e.metaKey || S.batch || S.binMode;
     if (e.shiftKey && S.active) {
@@ -4347,11 +5447,9 @@
         modalConfirm('删除素材', '文件会先放进回收站，之后可还原。', '删除', true, async () => {
           const r = await api.del({ paths: collectFiles([it.path]), groups: collectDeleteGroups([it.path]) });
           if (!r || !r.ok) { toast('删除失败，文件可能已被占用'); return; }
-          toast('已移入回收站');
-          lib.manualHidden = (lib.manualHidden || []).filter((p) => !collectFiles([it.path]).includes(p));
-          persist(); renderSidebar();
+          showUndo('已移入回收站', r.ids);
           S.selected.clear(); S.active = null;
-          if (S.root) openFolder(S.root);
+          removeDeletedFromView(collectFiles([it.path]));
         });
       }, true);
     } else {
@@ -4388,7 +5486,14 @@
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const act = b.dataset.act;
-    const paths = Array.from(S.selected);
+    const dirs = selectedDirs();
+    /* 隐藏和加入分类是按文件记录的，文件夹没意义；移动和删除现在整目录都支持 */
+    const fileOnly = act === 'hide' || act === 'cat';
+    const paths = fileOnly ? Array.from(S.selected).filter((p) => !dirs.includes(p)) : Array.from(S.selected);
+    if (fileOnly && dirs.length) {
+      toast('已跳过 ' + dirs.length + ' 个文件夹，该操作只作用于文件');
+      if (!paths.length) return;
+    }
     if (act === 'exitBin') { closeBin(); return; }
     if (act === 'rmCat') {
       const catId = S.payload;
@@ -4453,15 +5558,19 @@
     }
     if (act === 'del') {
       if (!paths.length) { toast('请先选择素材'); return; }
-      modalConfirm('删除 ' + paths.length + ' 个素材', '确认删除这些本地文件吗？文件会先放进回收站，之后可以在左侧「回收站」里还原。', '删除', true, async () => {
+      const nDir = selectedDirs().filter((p) => paths.includes(p)).length;
+      const tip = nDir
+        ? '其中 ' + nDir + ' 个文件夹会连同里面的内容整体移入回收站，可在左侧「回收站」还原。'
+        : '文件会先放进回收站，之后可以在左侧「回收站」里还原。';
+      modalConfirm('删除 ' + paths.length + ' 个素材', '确认删除这些本地文件吗？' + tip, '删除', true, async () => {
         const r = await api.del({ paths: collectFiles(paths), groups: collectDeleteGroups(paths) });
         if (!r || !r.ok) { toast('删除失败，文件可能已被占用'); return; }
-        toast('已移入回收站 ' + r.count + ' 个文件');
+        showUndo('已移入回收站 ' + r.count + ' 项', r.ids);
         S.selected.clear(); S.active = null;
         S.batch = false;
         $('#btnSelect').textContent = '选择';
         renderBatchBar();
-        if (S.root) openFolder(S.root);
+        removeDeletedFromView(collectFiles(paths));
       });
     }
     if (act === 'all') {
@@ -4493,6 +5602,7 @@
     const act = b.dataset.act;
     const it = (S.viewerList || S.filtered)[S.viewerIdx];
     if (act === 'close') closeViewer();
+    if (act === 'stack') { openStack(S.viewerList, S.viewerIdx); return; }
     if (act === 'screen') {
       toggleViewerScreen();
       b.innerHTML = S.viewerScreen ? ICON.collapse : ICON.expand;
@@ -4554,6 +5664,8 @@
 
     if (S.viewerOpen) {
       if (e.key === 'Escape') {
+        /* 幻灯片是一次性演示：Esc 直接结束整场，而不是只退全屏、把人留在单张页 */
+        if (S.slideshow) { clearSlideshow(); closeViewer(); return; }
         if (viewer.classList.contains('sheet-open')) { closeSheet(); return; }
         if (S.viewerScreen) { toggleViewerScreen(false); return; }
         closeViewer();
@@ -4959,6 +6071,9 @@
   viewer.addEventListener('wheel', (e) => {
     if (!S.viewerOpen) return;
     if (e.target.closest('.info-editor, .modal-root')) return;
+    /* 文档/PDF 自己要先能滚：否则在正文里往上滚会直接把信息栏顶出来，正文就滚不动了 */
+    const scrollBox = e.target.closest('.doc-view, .pdf-view, .pdf-wrap, .doc-pdf-wrap, .doc-scroll, .sheet-inner');
+    if (scrollBox && !e.target.closest('.doc-pdf-tip')) return;
     const open = viewer.classList.contains('sheet-open');
     if (!open) {
       if (e.deltaY < -45) openSheet();
@@ -5104,6 +6219,7 @@
     const items = S.items || [];
     const geo = items.filter((x) => x.gps);
     mapView.hidden = false;
+    document.body.classList.add('map-open');
     mapSub.textContent = geo.length
       ? `${geo.length} 张有拍摄地点${items.length - geo.length ? ` · ${items.length - geo.length} 张无地点` : ''}`
       : (items.length ? '当前素材都没有拍摄地点' : '先打开一个文件夹');
@@ -5178,7 +6294,10 @@
     runPinJobs();
   }
 
-  function closeMap() { mapView.hidden = true; }
+  function closeMap() {
+    mapView.hidden = true;
+    document.body.classList.remove('map-open');
+  }
 
   function openPlace(group, sample) {
     const g = (sample && sample.gps) || (group && group[0] && group[0].gps);

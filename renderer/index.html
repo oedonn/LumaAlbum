@@ -7,6 +7,7 @@
       content="default-src 'self' file:; img-src 'self' file: data: blob: album-media: https:; media-src 'self' file: data: blob: album-media:; frame-src 'self' file: album-media:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' file: data: blob: album-media: https:; object-src 'none'; worker-src 'self' file: blob:;" />
 <title>Luma · 智能相册</title>
 <link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="music.css" />
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
 </head>
 <body>
@@ -81,6 +82,9 @@
     <div class="stage-head">
       <div class="crumb" id="crumb">全部素材</div>
       <div class="stage-tools">
+        <button class="ibtn" id="btnStack" title="卡片浏览：拖动翻看（点开是卡片堆叠）">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="3.4" y="6.6" width="11.4" height="13" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8.4 4.4h9.2a2.4 2.4 0 0 1 2.4 2.4v9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </button>
         <div class="sort-wrap">
           <button class="sort-btn" id="btnSort" aria-haspopup="true" title="排序方式">
             <span id="sortLabel">日期 · 新→旧</span>
@@ -88,8 +92,7 @@
           </button>
           <div class="sort-menu" id="sortMenu" hidden></div>
         </div>
-        <span class="count" id="countText">0 项</span>
-        <div class="zoom" title="滚轮也可缩放">
+        <span class="count" id="countText">0 项</span>        <div class="zoom" title="滚轮也可缩放">
           <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
           <input id="zoom" type="range" min="100" max="280" step="4" value="168" />
         </div>
@@ -163,13 +166,43 @@
   <!-- 全屏预览 -->
   <div class="viewer" id="viewer" hidden></div>
 
+  <!-- 卡片堆叠浏览：拖一下，飞掉一张，下一张补位 -->
+  <div class="stack-view" id="stackView" hidden>
+    <div class="sv-bg"></div>
+    <div class="sv-top">
+      <button class="sv-close" id="svClose" title="返回相册" aria-label="返回相册">
+        <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M5.5 5.5l13 13M18.5 5.5l-13 13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <span>返回</span>
+      </button>
+      <span class="sv-title">卡片浏览</span>
+      <span class="sv-count" id="svCount"></span>
+      <button class="sv-autonext" id="svAutoNext" type="button" aria-pressed="false" title="音乐播放结束后自动翻到下一张">
+        <span class="sv-sw" aria-hidden="true"></span>
+        <span>自动下一首</span>
+      </button>
+    </div>
+    <div class="sv-stage" id="svStage"></div>
+    <div class="sv-hint" id="svHint">左右拖动 · 松手飞出，轻微拖动会弹回</div>
+  </div>
+
   <!-- 弹层 -->
   <div class="modal-root" id="modalRoot" hidden></div>
 
   <div class="toast" id="toast" hidden></div>
+
+  <!-- 删除后 5 秒内可撤销：直接把刚移入回收站的文件还原回去 -->
+  <div class="undo-bar" id="undoBar" hidden>
+    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 7h16M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7m-8 0v11a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span class="ub-txt" id="undoText">已移入回收站</span>
+    <button class="ub-btn" id="undoBtn">撤销</button>
+    <button class="ub-x" id="undoClose" title="关闭" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+    </button>
+  </div>
 </div>
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="vendor/pdfjs/pdf.min.js"></script>
 <script src="app.js"></script>
+<script src="music.js"></script>
 </body>
 </html>

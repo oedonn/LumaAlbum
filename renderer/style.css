@@ -1270,8 +1270,10 @@ body.hist-dragging .row:not(.drag-lift):hover { background: transparent; }
   border-bottom: .5px solid #ececef;
   background: rgba(255, 255, 255, .92);
   backdrop-filter: blur(16px);
-  -webkit-app-region: drag;
+  -webkit-app-region: no-drag;
 }
+/* 地图/智能识别铺满窗口时，标题栏拖拽区不能再盖住右上角的最小化/最大化/关闭 */
+body.map-open .map-head { -webkit-app-region: no-drag; }
 .map-back {
   height: 30px;
   padding: 0 14px;
@@ -3372,3 +3374,1140 @@ body.ins-hidden .ins-toggle { background: transparent; }
 
 /* 选择器空目录只保留主句，第二行提示交给空间和操作本身 */
 .sp-empty span { display: none; }
+
+/* ═══════════════════════════════════════════════════════════════
+   交互打磨（2026-11）
+   删除撤销条 / 类型缩略图 / 侧栏长按排序 / 文档阅读 / 设置开关 /
+   相似素材 / 卡片堆叠 / 全屏共享元素放大
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ── 删除撤销条 ───────────────────────────────────────────── */
+.undo-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 84px;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 8px 0 14px;
+  border-radius: 12px;
+  background: #1c1c1f;
+  color: #fff;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, .28);
+  opacity: 0;
+  transform: translate(-50%, 14px) scale(.98);
+  transition: opacity .2s ease, transform .26s cubic-bezier(.2, .9, .24, 1);
+  font-size: 12.6px;
+}
+.undo-bar.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
+.undo-bar svg { color: rgba(255, 255, 255, .6); flex: none; }
+.undo-bar .ub-txt { max-width: 46vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.undo-bar .ub-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .16);
+  color: #fff;
+  font-size: 12.4px;
+  font-weight: 600;
+  transition: background .14s ease;
+}
+.undo-bar .ub-btn:hover { background: rgba(255, 255, 255, .28); }
+.undo-bar .ub-x {
+  width: 26px; height: 26px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 7px;
+  color: rgba(255, 255, 255, .55);
+}
+.undo-bar .ub-x:hover { background: rgba(255, 255, 255, .14); color: #fff; }
+body.night .undo-bar { background: #2c2c31; box-shadow: 0 12px 34px rgba(0, 0, 0, .5); }
+
+/* ── 类型化占位缩略图：音乐 / 文档 / 压缩包 / 其它 ───────── */
+.card .thumb .kind-cover {
+  gap: 6px;
+  color: #8e8e98;
+  background: linear-gradient(160deg, #fafafc 0%, #eff0f4 100%);
+}
+.kind-cover.kind-audio { background: linear-gradient(158deg, #eef4ff 0%, #e2ebfd 100%); color: #4b74c8; }
+.kind-cover.kind-doc { background: linear-gradient(158deg, #fff6ec 0%, #fde9d4 100%); color: #b07a34; }
+.kind-cover.kind-archive { background: linear-gradient(158deg, #f4f1fb 0%, #e9e3f7 100%); color: #7a64b0; }
+.kind-cover.kind-file { background: linear-gradient(158deg, #f6f7f9 0%, #eceef2 100%); color: #82828c; }
+.kind-cover .kc-ext {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .1em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .72);
+  color: inherit;
+  box-shadow: inset 0 0 0 1px currentColor;
+  opacity: .8;
+}
+.kind-cover .kc-kind {
+  font-size: 9.5px;
+  letter-spacing: .14em;
+  color: inherit;
+  opacity: .62;
+}
+body.night .card .thumb .kind-cover { background: linear-gradient(160deg, #23232a 0%, #1b1b21 100%); color: #9a9aa6; }
+body.night .kind-cover.kind-audio { background: linear-gradient(158deg, #1e2635 0%, #18202c 100%); color: #8fb0ee; }
+body.night .kind-cover.kind-doc { background: linear-gradient(158deg, #2c2418 0%, #221c14 100%); color: #d4a468; }
+body.night .kind-cover.kind-archive { background: linear-gradient(158deg, #25212f 0%, #1d1a26 100%); color: #a795d4; }
+body.night .kind-cover .kc-ext { background: rgba(0, 0, 0, .3); }
+
+/* ── 侧栏长按拖拽排序 ─────────────────────────────────────── */
+.side-title.sec-grip { cursor: grab; }
+.side-title.sec-grip:active { cursor: grabbing; }
+.side-section { transition: transform .38s cubic-bezier(.2, 1.45, .35, 1), box-shadow .2s ease; }
+.side-section.sec-dragging {
+  opacity: 1;
+  transform: scale(1.03);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, .14);
+  border-radius: 10px;
+  position: relative;
+  z-index: 6;
+  background: #fff;
+}
+body.night .side-section.sec-dragging { background: #23232a; box-shadow: 0 12px 30px rgba(0, 0, 0, .5); }
+
+/* ── 全屏文档：正文可读、可滚、自适应 ─────────────────────── */
+.viewer-stage .media-doc {
+  width: min(760px, 84vw);
+  max-height: 84vh;
+  padding: 0;
+  border-radius: 16px;
+  background: #fff;
+  color: #1c1c1f;
+  box-shadow: 0 26px 70px rgba(0, 0, 0, .36);
+  backdrop-filter: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.viewer-stage .media-doc .md-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 20px;
+  border-bottom: 1px solid #f0f0f3;
+  flex: none;
+}
+.viewer-stage .media-doc .md-ico { color: #b07a34; }
+.viewer-stage .media-doc .md-ico svg { width: 18px; height: 18px; }
+.viewer-stage .media-doc .md-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #2a2a2f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.viewer-stage .media-doc .md-body {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  padding: 22px 26px 26px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-radius: 0;
+  background: #fff;
+  color: #2b2b31;
+  font-size: 13.6px;
+  line-height: 1.9;
+  letter-spacing: .01em;
+  font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 4;
+}
+.viewer-stage .media-doc .md-body::-webkit-scrollbar { width: 10px; }
+.viewer-stage .media-doc .md-body::-webkit-scrollbar-thumb {
+  border-radius: 6px;
+  background: rgba(0, 0, 0, .16);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+.viewer-stage .media-doc .md-body::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, .3); background-clip: content-box; }
+.viewer-stage .media-doc .md-acts { padding: 12px 20px 14px; border-top: 1px solid #f0f0f3; }
+.viewer-stage .media-doc .md-acts button {
+  height: 30px;
+  border-radius: 8px;
+  background: #f2f2f5;
+  color: #3a3a40;
+  font-size: 12px;
+}
+.viewer-stage .media-doc .md-acts button:hover { background: #e8e8ee; }
+body.night .viewer-stage .media-doc { background: #1c1c21; color: #ececf1; }
+body.night .viewer-stage .media-doc .md-head { border-bottom-color: #2a2a31; }
+body.night .viewer-stage .media-doc .md-name { color: #ececf1; }
+body.night .viewer-stage .media-doc .md-body { background: #1c1c21; color: #d9d9e0; }
+body.night .viewer-stage .media-doc .md-body::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .2); background-clip: content-box; }
+body.night .viewer-stage .media-doc .md-acts { border-top-color: #2a2a31; }
+body.night .viewer-stage .media-doc .md-acts button { background: #2a2a31; color: #d6d6dd; }
+
+/* PDF：整页可见、按宽度自适应 */
+.viewer-stage .media-doc.pdf-view {
+  width: min(940px, calc(100vw - 140px));
+  max-height: calc(100vh - 150px);
+  padding: 0;
+  background: #fff;
+}
+.viewer-stage .media-doc.pdf-view .pdf-wrap { overflow: auto; padding: 14px; }
+.viewer-stage .media-doc.pdf-view canvas { max-width: 100%; height: auto !important; display: block; margin: 0 auto; }
+
+/* ── 设置：iOS 风开关 + 间距整理 ──────────────────────────── */
+.set-row.check {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 50px;
+  padding: 0;
+  border-bottom: 1px solid #f1f1f4;
+}
+.set-row.check label { display: flex; align-items: center; gap: 12px; width: 100%; cursor: pointer; }
+.set-row.check input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 23px;
+  margin: 0;
+  border-radius: 999px;
+  background: #e6e6eb;
+  transition: background .2s ease;
+  cursor: pointer;
+}
+.set-row.check input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .22);
+  transition: transform .22s cubic-bezier(.3, 1.4, .5, 1);
+}
+.set-row.check input[type="checkbox"]:checked { background: #34c759; }
+.set-row.check input[type="checkbox"]:checked::after { transform: translateX(17px); }
+.set-row .set-sub { font-size: 11px; color: #9a9aa2; }
+
+/* ── 相似素材：iOS 风简洁改版 ─────────────────────────────── */
+.ai-dupes { gap: 18px; margin-top: 18px; }
+.dup-card {
+  padding: 16px 18px 14px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 8px 24px rgba(0, 0, 0, .05);
+  border: 1px solid rgba(0, 0, 0, .04);
+}
+.dup-head {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1d1d1f;
+  letter-spacing: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dup-items { gap: 14px; margin-top: 12px; }
+.dup-item { width: 148px; gap: 6px; }
+.dup-item .dup-thumb {
+  width: 148px; height: 148px;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06);
+  transition: transform .2s cubic-bezier(.2, .9, .24, 1), box-shadow .2s ease;
+}
+.dup-item .dup-thumb:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06), 0 10px 24px rgba(0, 0, 0, .12); }
+.dup-item .dup-name { font-size: 11px; color: #9a9aa2; }
+.dup-item button {
+  height: 28px;
+  border-radius: 999px;
+  background: #f4f4f7;
+  color: #4a4a52;
+  font-size: 11px;
+  font-weight: 500;
+  box-shadow: none;
+  transition: background .16s ease, color .16s ease;
+}
+.dup-item button:hover { background: #0071e3; color: #fff; }
+.dup-acts { margin-top: 12px; }
+.dup-acts button {
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: #f4f4f7;
+  color: #4a4a52;
+  font-size: 11.6px;
+  box-shadow: none;
+}
+.dup-acts button:hover { background: #ececf1; }
+body.night .dup-card { background: #202026; border-color: rgba(255, 255, 255, .06); }
+body.night .dup-head { color: #f0f0f4; }
+body.night .dup-item button,
+body.night .dup-acts button { background: #2a2a31; color: #d8d8e0; }
+
+/* ── 全屏共享元素放大/缩回：只动 transform，交给 WAAPI ────── */
+.viewer-stage { will-change: auto; }
+.viewer-stage .zoom-target { transform-origin: center center; }
+
+/* ── 卡片堆叠浏览 ─────────────────────────────────────────── */
+.stack-view {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: #0e0e11;
+  opacity: 0;
+  transition: opacity .22s ease;
+}
+.stack-view.show { opacity: 1; }
+.stack-view .sv-bg {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120% 90% at 50% 40%, rgba(255, 255, 255, .07), transparent 70%);
+  pointer-events: none;
+}
+.stack-view .sv-top {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px;
+  color: rgba(255, 255, 255, .82);
+  font-size: 12.5px;
+  letter-spacing: .04em;
+}
+.stack-view .sv-close {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 10px 0 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  gap: 6px;
+  border-radius: 999px;
+  color: rgba(255, 255, 255, .72);
+  background: rgba(255, 255, 255, .06);
+  transition: background .16s ease, color .16s ease;
+}
+.stack-view .sv-close span { font-size: 11px; letter-spacing: .02em; }
+.stack-view .sv-close:hover { background: rgba(255, 255, 255, .12); color: #fff; }
+.stack-view .sv-title { font-weight: 600; }
+.stack-view .sv-count { margin-left: auto; font-variant-numeric: tabular-nums; opacity: .6; }
+.stack-view .sv-stage { position: relative; width: min(420px, 62vw); aspect-ratio: 3 / 4; }
+.stack-view .sv-card {
+  position: absolute;
+  inset: 0;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #1b1b21;
+  box-shadow: 0 30px 70px rgba(0, 0, 0, .55);
+  will-change: transform;
+  cursor: grab;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.stack-view .sv-card:active { cursor: grabbing; }
+.stack-view .sv-card img { width: 100%; height: 100%; object-fit: cover; }
+.stack-view .sv-card .kind-cover { position: absolute; inset: 0; }
+.stack-view .sv-card .sv-name {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  padding: 40px 18px 16px;
+  font-size: 12.4px;
+  color: rgba(255, 255, 255, .92);
+  background: linear-gradient(transparent, rgba(0, 0, 0, .66));
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.stack-view .sv-hint {
+  position: absolute;
+  bottom: 42px;
+  font-size: 11.5px;
+  letter-spacing: .06em;
+  color: rgba(255, 255, 255, .38);
+}
+.stack-view .sv-empty { color: rgba(255, 255, 255, .5); font-size: 13px; }
+
+/* 设置面板节奏收紧：行距统一、内容列不拉满整块 */
+.set-body { padding: 6px 26px 22px; }
+.set-body .set-line,
+.set-body .set-row,
+.set-body .set-group { max-width: 640px; }
+.set-body .set-row,
+.set-body .set-row.check {
+  margin: 0;
+  min-height: 0;
+  height: 52px;
+  padding: 0;
+  border-bottom: 1px solid #f1f1f4;
+}
+.set-body .set-row + .set-row { margin-top: 0; }
+.set-body .set-row label { height: 100%; }
+.set-body .set-line { padding: 12px 0; min-height: 0; }
+.set-tab { height: 32px; font-size: 12.6px; }
+.set-nav { padding: 20px 10px 14px; }
+.set-nav-t { font-size: 14.5px; padding: 0 10px 12px; }
+
+/* 2026-11-29：全屏卡片堆叠入口 */
+.stack-entry {
+  position: absolute;
+  left: 26px;
+  bottom: 76px;
+  z-index: 8;
+  height: 38px;
+  padding: 0 13px 0 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 999px;
+  background: rgba(20, 20, 24, .46);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), 0 8px 28px rgba(0, 0, 0, .2);
+  backdrop-filter: blur(20px) saturate(1.25);
+  color: rgba(255, 255, 255, .88);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  transition: background .16s ease, color .16s ease, opacity .2s ease, transform .2s ease;
+}
+.stack-entry:hover { background: rgba(255, 255, 255, .14); color: #fff; }
+.stack-entry:active { transform: scale(.97); }
+.stack-entry .stack-entry-ico { display: inline-flex; opacity: .88; }
+.stack-entry .stack-entry-ico svg { width: 15px; height: 15px; }
+.stack-entry b {
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, .48);
+  margin-left: 1px;
+  font-variant-numeric: tabular-nums;
+}
+.viewer.chrome-hidden .stack-entry { opacity: 0; transform: translateY(6px); pointer-events: none; }
+.viewer.sheet-open .stack-entry { opacity: 0; transform: translateY(6px); pointer-events: none; }
+/* 2026-11-29：堆叠卡片里的视频帧与视频标识 */
+.stack-view .sv-card .sv-img {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  background: #151519;
+  transition: opacity .25s ease;
+}
+.stack-view .sv-card .sv-img.loaded { opacity: 1; }
+.stack-view .sv-card .sv-cover { position: absolute; inset: 0; }
+.stack-view .sv-card .sv-play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(10, 10, 14, .46);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .16), 0 10px 28px rgba(0, 0, 0, .35);
+  backdrop-filter: blur(14px) saturate(1.2);
+  color: #fff;
+  pointer-events: none;
+}
+.stack-view .sv-card .sv-play svg { width: 20px; height: 20px; }
+.stack-view .sv-card .sv-kind {
+  position: absolute;
+  left: 14px;
+  top: 14px;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(8, 8, 12, .52);
+  color: rgba(255, 255, 255, .82);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: .1em;
+  pointer-events: none;
+  backdrop-filter: blur(12px);
+}
+.stack-view .sv-card .sv-kind.live { color: #ffd7dc; background: rgba(220, 50, 80, .32); }
+
+/* 2026-11-29：卡片浏览返回按钮可点击 + 实况卡片动态播放 */
+.stack-view .sv-top {
+  z-index: 30;
+  pointer-events: none;
+}
+.stack-view .sv-top .sv-close { pointer-events: auto; }
+.stack-view .sv-hint { pointer-events: none; }
+.stack-view .sv-card .sv-live {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  background: transparent;
+  pointer-events: none;
+  transition: opacity .25s ease;
+}
+.stack-view .sv-card.sv-live-on .sv-live { opacity: 1; }
+.stack-view .sv-card.sv-live-on .sv-play { opacity: 0; }
+
+
+/* ── 卡片浏览：返回按钮、类型卡片、音频与文档预览 ───────────── */
+.stack-view .sv-autonext {
+  display: none;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  margin-left: 10px;
+  padding: 0 10px 0 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .055);
+  color: rgba(255, 255, 255, .62);
+  font-size: 10.5px;
+  letter-spacing: .01em;
+  pointer-events: auto;
+  transition: background .16s ease, color .16s ease;
+}
+.stack-view .sv-autonext:hover { background: rgba(255, 255, 255, .1); color: #fff; }
+.stack-view .sv-autonext .sv-sw {
+  position: relative;
+  width: 26px;
+  height: 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .16);
+  transition: background .2s ease;
+}
+.stack-view .sv-autonext .sv-sw::after {
+  content: "";
+  position: absolute;
+  left: 2px; top: 2px;
+  width: 10px; height: 10px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .82);
+  transition: transform .2s cubic-bezier(.2,.9,.3,1), background .2s ease;
+}
+.stack-view .sv-autonext.on { color: #fff; }
+.stack-view .sv-autonext.on .sv-sw { background: rgba(96, 158, 245, .72); }
+.stack-view .sv-autonext.on .sv-sw::after { transform: translateX(12px); background: #fff; }
+
+.stack-view .sv-card .sv-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: 2;
+  opacity: 0;
+  background: #05050a;
+  pointer-events: none;
+  transition: opacity .26s ease;
+}
+.stack-view .sv-card.sv-video-on .sv-img { opacity: 0; }
+.stack-view .sv-card.sv-video-on .sv-video { opacity: 1; }
+.stack-view .sv-card.sv-video-on .sv-play { opacity: 0; }
+.stack-view .sv-card .sv-play.fail { color: #ff8c9a; }
+
+.stack-view .sv-card .sv-audio {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 54px 32px 64px;
+  overflow: hidden;
+  background:
+    radial-gradient(90% 62% at 50% 18%, rgba(96, 158, 245, .14), transparent 72%),
+    linear-gradient(165deg, #1c1c24, #111116 68%);
+}
+.stack-view .sv-audio-halo {
+  position: absolute;
+  left: 50%;
+  top: 38%;
+  width: 330px;
+  height: 330px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(120, 180, 255, .18), transparent 66%);
+  filter: blur(8px);
+  pointer-events: none;
+}
+.stack-view .sv-audio-art {
+  position: relative;
+  width: 152px;
+  height: 152px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #2a2a34, #141419);
+  background-size: cover;
+  background-position: center;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, .55), inset 0 0 0 1px rgba(255, 255, 255, .1);
+  color: rgba(255, 255, 255, .48);
+  overflow: hidden;
+}
+.stack-view .sv-audio-art::after {
+  content: "";
+  position: absolute;
+  inset: 9px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, .14);
+  box-shadow: inset 0 0 28px rgba(0, 0, 0, .36);
+  pointer-events: none;
+}
+.stack-view .sv-audio-art.has-art::after {
+  inset: 8px;
+  border-color: rgba(255, 255, 255, .3);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .18);
+}
+.stack-view .sv-audio-vinyl {
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  background: repeating-radial-gradient(circle, rgba(255, 255, 255, .08) 0 1px, transparent 1px 4px);
+  opacity: .38;
+  pointer-events: none;
+}
+.stack-view .sv-audio-on .sv-audio-vinyl { animation: sv-audio-spin 9s linear infinite; }
+@keyframes sv-audio-spin { to { transform: rotate(360deg); } }
+.stack-view .sv-audio-art-ph { position: relative; z-index: 1; display: flex; opacity: .9; }
+.stack-view .sv-audio-art-ph svg { width: 34px; height: 34px; }
+.stack-view .sv-audio-art.has-art .sv-audio-art-ph { opacity: 0; }
+
+.stack-view .sv-audio-meta {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  margin-top: 24px;
+  text-align: center;
+}
+.stack-view .sv-audio-title {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+  color: rgba(255, 255, 255, .94);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stack-view .sv-audio-sub {
+  margin-top: 7px;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, .46);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stack-view .sv-audio-lyric {
+  position: relative;
+  z-index: 1;
+  width: 78%;
+  min-height: 18px;
+  margin-top: 12px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 500;
+  color: rgba(255, 255, 255, .34);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: .01em;
+  transition: color .3s var(--mu-ease, ease), text-shadow .3s ease;
+}
+.stack-view .sv-audio-lyric.on {
+  color: rgba(212, 232, 255, .9);
+  text-shadow: 0 0 18px rgba(150, 198, 255, .28);
+}
+.stack-view .sv-audio-eq {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 16px;
+  margin-top: 16px;
+  opacity: .4;
+}
+.stack-view .sv-audio-eq i {
+  width: 3px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(150, 198, 255, .9);
+  transform-origin: bottom;
+}
+.stack-view .sv-audio-on .sv-audio-eq { opacity: .9; }
+.stack-view .sv-audio-on .sv-audio-eq i { animation: sv-audio-eq .9s ease-in-out infinite alternate; }
+.stack-view .sv-audio-on .sv-audio-eq i:nth-child(2) { animation-delay: .18s; }
+.stack-view .sv-audio-on .sv-audio-eq i:nth-child(3) { animation-delay: .36s; }
+.stack-view .sv-audio-on .sv-audio-eq i:nth-child(4) { animation-delay: .12s; }
+.stack-view .sv-audio-on .sv-audio-eq i:nth-child(5) { animation-delay: .28s; }
+@keyframes sv-audio-eq { from { height: 4px; } to { height: 15px; } }
+
+.stack-view .sv-audio-progress {
+  position: relative;
+  z-index: 1;
+  width: 72%;
+  height: 2px;
+  margin-top: 22px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .12);
+  overflow: hidden;
+}
+.stack-view .sv-audio-progress i {
+  display: block;
+  width: 0%;
+  height: 100%;
+  border-radius: inherit;
+  background: rgba(150, 198, 255, .86);
+  transition: width .16s linear;
+}
+.stack-view .sv-audio-time {
+  position: relative;
+  z-index: 1;
+  width: 72%;
+  margin-top: 7px;
+  display: flex;
+  justify-content: space-between;
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, .38);
+}
+.stack-view .sv-audio-play {
+  position: absolute;
+  right: 22px;
+  bottom: 22px;
+  z-index: 2;
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .12);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), 0 10px 24px rgba(0, 0, 0, .3);
+  backdrop-filter: blur(12px);
+  color: #fff;
+  pointer-events: auto;
+  transition: transform .16s ease, background .16s ease;
+}
+.stack-view .sv-audio-play:hover { background: rgba(255, 255, 255, .2); }
+.stack-view .sv-audio-play:active { transform: scale(.94); }
+.stack-view .sv-audio-play svg { width: 17px; height: 17px; }
+.stack-view .sv-audio-el { display: none; }
+
+.stack-view .sv-card .sv-doc {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: 48px;
+  background: linear-gradient(165deg, #202027, #141419 62%);
+}
+.stack-view .sv-doc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 18px 12px;
+  color: rgba(255, 255, 255, .86);
+}
+.stack-view .sv-doc-ico {
+  width: 20px; height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(150, 198, 255, .8);
+}
+.stack-view .sv-doc-ico svg { width: 17px; height: 17px; }
+.stack-view .sv-doc-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stack-view .sv-doc-ext {
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 5px;
+  background: rgba(150, 198, 255, .12);
+  color: rgba(180, 215, 255, .86);
+  font-size: 8.5px;
+  font-weight: 650;
+  letter-spacing: .08em;
+}
+.stack-view .sv-doc-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 18px 20px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, .18) transparent;
+}
+.stack-view .sv-doc-body::-webkit-scrollbar { width: 6px; }
+.stack-view .sv-doc-body::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .18); border-radius: 6px; }
+.stack-view .sv-doc-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11.2px;
+  line-height: 1.72;
+  color: rgba(255, 255, 255, .66);
+}
+.stack-view .sv-doc-loading,
+.stack-view .sv-doc-hint {
+  padding: 18px 0;
+  text-align: center;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, .34);
+}
+.stack-view .sv-doc.pdf .sv-doc-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 12px 16px;
+}
+.stack-view .sv-doc-pdf {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, .34);
+  opacity: 0;
+  transition: opacity .24s ease;
+}
+.stack-view .sv-doc-pdf.ready { opacity: 1; }
+.stack-view .sv-doc.pdf .sv-doc-hint { flex: none; }
+
+
+/* ── 2026-11-29：音乐卡片改为「封面 + 中心播放键」 ───────────── */
+.stack-view .sv-audio {
+  padding: 46px 28px 52px;
+}
+.stack-view .sv-audio-cover {
+  position: relative;
+  z-index: 1;
+  width: min(206px, 72%);
+  aspect-ratio: 1 / 1;
+  flex: none;
+}
+.stack-view .sv-card .sv-audio-cover .sv-audio-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 20px;
+  overflow: hidden;
+  background:
+    radial-gradient(120% 110% at 14% 0%, hsla(var(--sv-h, 212), 70%, 58%, .48), transparent 58%),
+    linear-gradient(150deg, hsl(var(--sv-h, 212) 32% 27%), #121217 72%);
+  background-size: cover;
+  background-position: center;
+  box-shadow: 0 24px 56px rgba(0, 0, 0, .5), inset 0 0 0 1px rgba(255, 255, 255, .12);
+}
+.stack-view .sv-card .sv-audio-cover .sv-audio-art::after {
+  inset: 0;
+  border-radius: inherit;
+  border: 0;
+  box-shadow: none;
+  background: linear-gradient(180deg, rgba(0,0,0,0) 35%, rgba(0,0,0,.56));
+}
+.stack-view .sv-card .sv-audio-cover .sv-audio-art.has-art::after {
+  inset: 0;
+  border-radius: inherit;
+  border: 0;
+  box-shadow: none;
+  background: linear-gradient(180deg, rgba(0,0,0,0) 38%, rgba(0,0,0,.5));
+}
+.stack-view .sv-audio-cover-mark {
+  position: relative;
+  z-index: 1;
+  display: block;
+  font-size: 58px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: -.06em;
+  color: rgba(255, 255, 255, .9);
+  text-shadow: 0 8px 26px rgba(0, 0, 0, .45);
+}
+.stack-view .sv-audio-art.has-art .sv-audio-cover-mark { opacity: 0; }
+.stack-view .sv-audio-cover .sv-audio-art-ph {
+  position: absolute;
+  z-index: 1;
+  right: 14px;
+  bottom: 14px;
+  opacity: .24;
+}
+.stack-view .sv-audio-cover .sv-audio-art-ph svg { width: 26px; height: 26px; }
+.stack-view .sv-audio-cover .sv-audio-play {
+  left: 50%;
+  top: 50%;
+  right: auto;
+  bottom: auto;
+  width: 56px;
+  height: 56px;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  background: rgba(8, 8, 12, .42);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .24), 0 12px 32px rgba(0, 0, 0, .38);
+  backdrop-filter: blur(14px) saturate(1.2);
+}
+.stack-view .sv-audio-cover .sv-audio-play:hover {
+  transform: translate(-50%, -50%) scale(1.04);
+  background: rgba(8, 8, 12, .56);
+}
+.stack-view .sv-audio-cover .sv-audio-play:active {
+  transform: translate(-50%, -50%) scale(.95);
+}
+.stack-view .sv-audio-cover .sv-audio-play svg { width: 22px; height: 22px; }
+.stack-view .sv-audio-meta { margin-top: 18px; }
+.stack-view .sv-audio-title { font-size: 16px; }
+.stack-view .sv-audio-eq { margin-top: 12px; }
+.stack-view .sv-audio-progress { margin-top: 17px; }
+
+
+/* ── 2026-11-29：PDF 多页预览（全屏 + 卡片共用） ───────────── */
+.doc-pdf-wrap {
+  display: block;
+  width: 100%;
+  height: min(68vh, 720px);
+  max-height: calc(100vh - 230px);
+  overflow: auto;
+  padding: 14px;
+  border-radius: 12px;
+  background: #f3f3f5;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, .22) transparent;
+}
+.doc-pdf-wrap::-webkit-scrollbar { width: 9px; }
+.doc-pdf-wrap::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, .22); border-radius: 9px; }
+.doc-pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+}
+.doc-pdf-page {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, .12);
+}
+.viewer-stage .media-doc.pdf-view .doc-pdf-wrap { height: min(68vh, 720px); }
+.viewer-stage .media-doc.pdf-view .doc-pdf-page { max-width: 100%; height: auto !important; margin: 0; }
+.viewer-stage .media-doc.pdf-view .doc-pdf-wrap .doc-pdf-page { width: 100%; max-width: 100%; height: auto !important; max-height: none; }
+
+.stack-view .sv-doc-pages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding-bottom: 4px;
+}
+.stack-view .sv-doc-pdf-page {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .16);
+}
+.stack-view .sv-doc-pages .sv-doc-loading {
+  padding: 26px 0;
+  text-align: center;
+  color: rgba(255, 255, 255, .52);
+  font-size: 11.5px;
+}
+
+
+/* 返回按钮：扩大可点击区域，避免顶部透明层把点击吃掉 */
+.stack-view .sv-close {
+  min-width: 74px;
+  height: 36px;
+  padding: 0 14px 0 11px;
+  pointer-events: auto;
+  cursor: pointer;
+  color: rgba(255, 255, 255, .88);
+  background: rgba(255, 255, 255, .08);
+}
+.stack-view .sv-close:hover { background: rgba(255, 255, 255, .16); color: #fff; }
+.stack-view .sv-close:active { transform: scale(.96); }
+
+/* ── 2026-11-29 第六轮：返回按钮可点击 + 黑胶唱片音乐卡 ── */
+.stack-view .sv-top,
+.stack-view .sv-close {
+  -webkit-app-region: no-drag;
+}
+.stack-view .sv-close { cursor: pointer; }
+
+.stack-view .sv-audio-cover {
+  width: 236px;
+  height: 236px;
+  aspect-ratio: 1 / 1;
+}
+.stack-view .sv-audio-disc {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 50% 45%, #1b1b21 0 31%, #09090c 32% 34%, #141419 35% 100%);
+  box-shadow: 0 26px 60px rgba(0, 0, 0, .58), inset 0 0 0 1px rgba(255, 255, 255, .1);
+  animation: sv-audio-spin 14s linear infinite;
+  animation-play-state: paused;
+  will-change: transform;
+}
+.stack-view .sv-audio-on .sv-audio-disc { animation-play-state: running; }
+.stack-view .sv-audio-cover .sv-audio-vinyl {
+  inset: 4px;
+  border-radius: 50%;
+  background: repeating-radial-gradient(circle at 50% 50%, rgba(255,255,255,.1) 0 1px, transparent 1px 5px);
+  opacity: .2;
+  animation: none;
+}
+.stack-view .sv-audio-on .sv-audio-vinyl { animation: none; }
+.stack-view .sv-audio-cover .sv-audio-disc .sv-audio-art {
+  position: absolute;
+  inset: auto;
+  left: 50%;
+  top: 50%;
+  width: 104px;
+  height: 104px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  overflow: hidden;
+  background-size: cover;
+  background-position: center;
+  box-shadow: 0 0 0 4px #060608, 0 0 0 5px rgba(255, 255, 255, .14), 0 14px 30px rgba(0, 0, 0, .45);
+}
+.stack-view .sv-audio-cover .sv-audio-disc .sv-audio-art::after,
+.stack-view .sv-audio-cover .sv-audio-disc .sv-audio-art.has-art::after {
+  inset: 0;
+  border: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .16);
+  background: none;
+}
+.stack-view .sv-audio-cover .sv-audio-cover-mark { font-size: 34px; }
+.stack-view .sv-audio-cover .sv-audio-art-ph { right: 9px; bottom: 9px; opacity: .22; }
+.stack-view .sv-audio-cover .sv-audio-art-ph svg { width: 18px; height: 18px; }
+.stack-view .sv-audio-cover .sv-audio-play {
+  width: 52px;
+  height: 52px;
+  background: rgba(5, 5, 9, .5);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .3), 0 10px 26px rgba(0, 0, 0, .46);
+}
+.stack-view .sv-audio-cover .sv-audio-play svg { width: 18px; height: 18px; }
+
+/* 卡片浏览打开时，彻底移除顶部窗口拖拽区，保证返回和自动下一首能被鼠标点到 */
+body.stack-open .titlebar {
+  display: none;
+}
+body.stack-open .map-head {
+  -webkit-app-region: no-drag;
+}
+
+/* ── 夜间模式补漏：品牌字、未加载缩略图、文件夹/无预览卡片 ── */
+body.night .brand > span { color: rgba(255, 255, 255, .92); }
+body.night .card .thumb {
+  background: #242429;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .05);
+}
+body.night .card .thumb .ph {
+  color: #8f8f98;
+  background: linear-gradient(160deg, #27272d 0%, #1e1e23 100%);
+}
+body.night .card.folder .thumb {
+  background: linear-gradient(160deg, #29292f 0%, #1f1f24 100%);
+}
+body.night .card .thumb .ph svg { opacity: .55; }
+body.night .card:hover .thumb {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .07), 0 12px 26px rgba(0, 0, 0, .36);
+}
+body.night .sort-btn {
+  background: #2a2a2f;
+  color: var(--ink2);
+  border-color: #3a3a42;
+}
+body.night .sort-btn:hover { background: #34343c; color: #fff; }
+body.night .crumb-flat {
+  background: #2a2a2f;
+  color: var(--ink3);
+}
+body.night .crumb-flat:hover { background: #34343c; color: var(--ink2); }
+body.night .crumb-flat.on {
+  background: #3a3a42;
+  color: #fff;
+  box-shadow: inset 0 0 0 1px #4a4a52;
+}
+body.night .zoom input { background: #3a3a42; }
+
+/* ── 卡片浏览黑胶：中心暂停键收小，别糊住封面 ── */
+.stack-view .sv-audio-cover .sv-audio-disc .sv-audio-art {
+  width: 116px;
+  height: 116px;
+  box-shadow: 0 0 0 3px #060608, 0 0 0 4px rgba(255, 255, 255, .12), 0 12px 26px rgba(0, 0, 0, .42);
+}
+.stack-view .sv-audio-cover .sv-audio-play {
+  width: 38px;
+  height: 38px;
+  background: rgba(6, 6, 10, .34);
+  backdrop-filter: blur(3px);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .26), 0 6px 16px rgba(0, 0, 0, .34);
+  opacity: .82;
+  transition: opacity .18s ease, transform .18s ease, background .18s ease;
+}
+.stack-view .sv-audio-cover:hover .sv-audio-play,
+.stack-view .sv-audio-cover .sv-audio-play:hover {
+  opacity: 1;
+  background: rgba(6, 6, 10, .52);
+  transform: translate(-50%, -50%) scale(1.04);
+}
+.stack-view .sv-audio-cover .sv-audio-play svg { width: 15px; height: 15px; }
+
+/* ── 窗口态查看器：给顶部信息条和底部半露信息栏让位，不再压在文档/图片上 ── */
+.viewer.windowed .viewer-stage {
+  padding-top: 106px;
+  padding-bottom: 74px;
+}
+.viewer.windowed .media-doc,
+.viewer.windowed .audio-view { max-height: 100%; }
+
+/* ── 卡片浏览的文档预览：底部做渐隐，不再被卡片边缘生硬切断 ── */
+.stack-view .sv-doc-body {
+  -webkit-mask-image: linear-gradient(180deg, #000 0, #000 calc(100% - 30px), transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0, #000 calc(100% - 30px), transparent 100%);
+  padding-bottom: 30px;
+}
+.stack-view .sv-doc-text { font-size: 11.4px; line-height: 1.78; color: rgba(255, 255, 255, .7); }
+.stack-view .sv-doc-head {
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, .07);
+}

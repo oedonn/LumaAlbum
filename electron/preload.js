@@ -55,6 +55,15 @@ contextBridge.exposeInMainWorld('album', {
   previewDoc: (p) => ipcRenderer.invoke('album:previewDoc', p),
   peopleGet: () => ipcRenderer.invoke('album:peopleGet'),
   peopleSet: (data) => ipcRenderer.invoke('album:peopleSet', data),
+  music: {
+    settings: () => ipcRenderer.invoke('album:music:settings'),
+    save: (patch) => ipcRenderer.invoke('album:music:save', patch || {}),
+    pick: () => ipcRenderer.invoke('album:music:pick'),
+    scan: (root) => ipcRenderer.invoke('album:music:scan', root || ''),
+    probe: (p) => ipcRenderer.invoke('album:music:probe', p),
+    enrich: (p) => ipcRenderer.invoke('album:music:enrich', p),
+    reveal: (p) => ipcRenderer.invoke('album:music:reveal', p)
+  },
   getPathForFile: (file) => {
     try { return webUtils.getPathForFile(file); } catch { return ''; }
   },
